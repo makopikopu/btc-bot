@@ -814,9 +814,12 @@ class ReadOnlyBroker:
     def __getattr__(self, name):
         if name in self._ALLOWED:
             return getattr(self._b, name)
-        if name == "check" and hasattr(self._b, "check"):
+        if name == "check":
             # ペーパー取引だけ: 取引所の代わりに損切り・利確を発動させる（注文を出すわけではない）
-            return self._b.check
+            # 本物の取引所には無いので「無い」と答える（hasattr が False になるように）
+            if hasattr(self._b, "check"):
+                return self._b.check
+            raise AttributeError("check")
         raise PermissionError(f"{name}: この窓口では注文できません（安全管理部を通してください）")
 
     def __setattr__(self, name, value):

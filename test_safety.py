@@ -1073,6 +1073,23 @@ def HyperLiquidの注文を正しく読み分ける():
     assert kinds == [("sl", 49000.0), ("tp", 52000.0), ("entry", 50000.0)], kinds
 
 
+@case
+def 本物の取引所の窓口ではcheckが無いと答える():
+    # ボットは hasattr(b, "check") でペーパー取引かを見分ける。本物の窓口で例外にならないこと
+    from safety import ReadOnlyBroker
+
+    class Real:
+        def equity(self): return 1.0
+        def market_open(self, *a): raise AssertionError("ここまで届いてはいけない")
+    r = ReadOnlyBroker(Real())
+    assert not hasattr(r, "check")
+    try:
+        r.market_open
+        raise AssertionError("注文の窓口が開いている")
+    except PermissionError:
+        pass
+
+
 if __name__ == "__main__":
     bad = 0
     for f in CASES:
