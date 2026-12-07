@@ -56,7 +56,7 @@ def daily_trend(h1, idx, tf, n=200):
     return m.s.fillna(0).to_numpy()
 
 
-def run(df, trend, entry, n, filt, exit_, risk, tf, max_lev=5.0, eq0=100_000, m=None):
+def run(df, trend, entry, n, filt, exit_, risk, tf, max_lev=5.0, eq0=100_000, m=None, trade_from=0):
     o, h, l, c = (df[x].to_numpy() for x in ("open", "high", "low", "close"))
     a = atr(df).to_numpy()
     hours = pd.Timedelta(tf).total_seconds() / 3600
@@ -105,7 +105,7 @@ def run(df, trend, entry, n, filt, exit_, risk, tf, max_lev=5.0, eq0=100_000, m=
         if zt is not None:
             sig = zt.entry_signal(h[i], l[i], c[i])
             zt.update(o[i], h[i], l[i], c[i])
-        if pos is None and not done and eq > 0 and not np.isnan(a[i]):   # 2. エントリー
+        if pos is None and not done and eq > 0 and not np.isnan(a[i]) and i >= trade_from:   # 2. エントリー
             side = None
             if entry == "donchian":
                 if c[i] > hh[i]: side = 1
@@ -121,7 +121,7 @@ def run(df, trend, entry, n, filt, exit_, risk, tf, max_lev=5.0, eq0=100_000, m=
                 elif exit_ == "atr_rr": dist = 2 * a[i]
                 elif exit_ == "chand": dist = 3 * a[i]
                 else: dist = abs(px - (xl[i] if side == 1 else xh[i]))
-                dist = min(max(dist, 0.005 * px), 0.10 * px)
+                dist = min(max(dist, 0.005 * px), 0.05 * px)   # 安全管理部の決まり（0.5〜5%）に合わせる
                 qty = min(eq * risk / dist, eq * max_lev / px)
                 tp = px + side * 2 * dist if exit_ == "fixed" else (px + side * 3 * dist if exit_ == "atr_rr" else None)
                 pos = dict(side=side, entry=px, qty=qty, sl=px - side * dist, tp=tp, i=i, ext=px,

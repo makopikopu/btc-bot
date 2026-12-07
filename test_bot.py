@@ -69,7 +69,7 @@ def run_bot(minutes, cfg, warm_bars=60):
 def test_matches_backtest():
     minutes = make_minutes()
     # 売買の判断だけを比べるので、バックテストに無い守り（連敗の休み・減り幅の停止）は外す
-    cfg = dict(DEFAULT_CONFIG, history_bars=60, risk=0.01, daily_loss_limit=1.0, max_chase=1.0,
+    cfg = dict(DEFAULT_CONFIG, tf="1h", exit="fixed", history_bars=60, risk=0.01, daily_loss_limit=1.0, max_chase=1.0,
                paper_equity=100_000, max_lev=40, loss_run_rest=10**9, max_drawdown=0.5, trigger="touch",
                settings_path=None)
     bot, broker, msgs, _ = run_bot(minutes, cfg)
@@ -96,7 +96,7 @@ class FailingTPSL(PaperBroker):
 
 def test_tpsl_failure_closes():
     minutes = make_minutes(days=20)
-    cfg = dict(DEFAULT_CONFIG, history_bars=60, max_chase=1.0)
+    cfg = dict(DEFAULT_CONFIG, tf="1h", exit="fixed", history_bars=60, max_chase=1.0)
     m = SimMarket(minutes)
     m.i = 60 * 60 - 1
     b = FailingTPSL(m, equity=1000)
@@ -113,7 +113,7 @@ def test_tpsl_failure_closes():
 
 def test_stop_file():
     minutes = make_minutes(days=20)
-    cfg = dict(DEFAULT_CONFIG, history_bars=60, max_chase=1.0)
+    cfg = dict(DEFAULT_CONFIG, tf="1h", exit="fixed", history_bars=60, max_chase=1.0)
     m = SimMarket(minutes)
     m.i = 60 * 60 - 1
     b = PaperBroker(m, equity=1000)
@@ -156,7 +156,7 @@ def test_run_once_matches_continuous():
     """GitHub のように5分おきに起動し直しても、ずっと動かし続けたときと同じ売買になるか（終値判定）"""
     import shutil
     minutes = make_minutes(seed=11, days=40)
-    base = dict(DEFAULT_CONFIG, history_bars=200, trigger="close", loss_run_rest=10**9, max_drawdown=0.5,
+    base = dict(DEFAULT_CONFIG, tf="1h", exit="fixed", history_bars=200, trigger="close", loss_run_rest=10**9, max_drawdown=0.5,
                 daily_loss_limit=0.10, paper_equity=1000, settings_path=None)
     # ずっと動かし続ける（5分ごとに step）
     m = SimMarket(minutes)
@@ -191,9 +191,75 @@ def test_run_once_matches_continuous():
     shutil.rmtree(d, ignore_errors=True)
 
 
+def _trail_cfg(**k):
+    return dict(DEFAULT_CONFIG, tf="4h", exit="trail", trail_n=10, history_bars=60, risk=0.01,
+                daily_loss_limit=1.0, paper_equity=100_000, loss_run_rest=10**9, max_drawdown=0.9,
+                trigger="close", settings_path=None, **k)
+
+
+def test_trail_matches_research():
+    """4時間足・損切りを追いかける形で、ボットと research.py（戦略探しの計算）の入る足が一致するか"""
+    from research import run as rrun
+    minutes = make_minutes(seed=3, days=200)
+    m = SimMarket(minutes, tf="4h")
+    m.i = 60 * 240 - 1
+    b = PaperBroker(m, equity=100_000)
+    bot = Bot(_trail_cfg(), m, b, notify=lambda x: None, state_dir=tempfile.mkdtemp())
+    bot.start()
+    stops_ok, last = True, None
+    while m.i < len(minutes) - 6:
+        m.i += 5
+        bot.step()
+        sl = [o["px"] for o in b.orders if o["kind"] == "sl"]
+        if b.sz and not sl:
+            stops_ok = False            # ポジションがあるのに損切りが無い時間があってはいけない
+        if b.sz and sl:
+            side = 1 if b.sz > 0 else -1
+            if last and last[0] == side and last[2] == b.entry:
+                assert (sl[0] - last[1]) * side >= -1e-9, "損切りが損の大きくなる方へ動いた"
+            last = (side, sl[0], b.entry)
+        if not b.sz:
+            last = None
+        assert not any(o["kind"] == "tp" for o in b.orders), "追いかける形では利確を置かない"
+    assert stops_ok
+    bars = minutes.resample("4h").ohlc()
+    # 線の始まりと売買を始める足をボットにそろえる（ボットは最初の20本で線を引き、60本目から売買する）
+    pad = pd.concat([bars.iloc[:1].set_axis([bars.index[0] - pd.Timedelta("4h")]), bars])
+    _, tr = rrun(pad, np.zeros(len(pad)), "zone", 20, "none", "dexit", 0.01, "4h", m=10, trade_from=61)
+    bt = set(zip(tr.open, tr.side))
+    # ボットは合図の足が確定した後（次の足の中）で入る → 合図の足に直して比べる
+    bot_t = {(pd.Timestamp(f["t"], unit="ms", tz="UTC").floor("4h") - pd.Timedelta("4h"), 1 if f["sz"] > 0 else -1)
+             for f in b.fills if f["kind"] == "open"}
+    common = bot_t & bt
+    print(f"  ボット {len(bot_t)} 回 / 戦略探し {len(bt)} 回 / 同じ足で建てた {len(common)} 回")
+    assert len(bt) >= 8
+    assert len(common) >= 0.9 * max(len(bot_t), len(bt)), sorted(bot_t ^ bt)[:10]
+
+
+def test_move_stop_rules():
+    """安全管理部: 損切りは利益を守る方にだけ動かす。今の価格に近すぎる位置には置かない"""
+    from safety import SafetyGuard
+    minutes = make_minutes(days=5)
+    m = SimMarket(minutes)
+    m.i = 100
+    b = PaperBroker(m, equity=10_000)
+    g = SafetyGuard(b, state_dir=tempfile.mkdtemp(), notify=lambda x: None, now_ms=m.now_ms)
+    px = m.mid()
+    sz = g.size_for(px, 0.02)
+    r = g.open_position(1, sz, px, 0.02, None, "t-1")
+    assert r and r["tp"] is None and [o["kind"] for o in b.orders] == ["sl"]
+    sl0 = r["sl"]
+    assert not g.move_stop(sl0 * 0.99, px), "損が大きくなる方へ動いた"
+    assert not g.move_stop(px * 0.9995, px), "今の価格に近すぎる位置に置いた"
+    assert g.move_stop(sl0 * 1.005, px)
+    assert [o["px"] for o in b.orders if o["kind"] == "sl"] == [sl0 * 1.005]
+    assert g.st["plan"]["sl"] == sl0 * 1.005
+    print("  損切りは守る方にだけ動く: OK")
+
+
 if __name__ == "__main__":
-    for t in [test_hl_order_payload, test_stop_file, test_tpsl_failure_closes, test_run_once_matches_continuous,
-              test_matches_backtest]:
+    for t in [test_hl_order_payload, test_stop_file, test_tpsl_failure_closes, test_move_stop_rules,
+              test_trail_matches_research, test_run_once_matches_continuous, test_matches_backtest]:
         print(t.__name__)
         t()
     print("すべて通りました")

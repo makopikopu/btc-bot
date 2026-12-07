@@ -301,7 +301,7 @@ class SafetyGuard:
         if (stop_px - entry_px) * side >= 0:
             return False, "損切りが逆側にある", None
         dist = abs(entry_px - stop_px) / entry_px
-        if not (self.lim.stop_min <= dist <= self.lim.stop_max):
+        if not (self.lim.stop_min - 1e-9 <= dist <= self.lim.stop_max + 1e-9):   # 計算の端数は許す
             return False, f"損切り幅 {dist:.2%} が範囲外（{self.lim.stop_min:.1%}〜{self.lim.stop_max:.1%}）", None
         loss = sz * self.loss_per_btc(entry_px, stop_px)
         risk = self.risk_now(eq)
@@ -371,7 +371,7 @@ class SafetyGuard:
             self._log("alert", f"注文は通っていました（{pos} BTC @ {entry}）")
 
         sl = fill * (1 - side * stop_pct)
-        tp = fill * (1 + side * stop_pct * rr)
+        tp = fill * (1 + side * stop_pct * rr) if rr else None   # rr が無い → 利確なし（損切りを追いかける）
         self.st["plan"] = {"side": side, "entry": fill, "sz": filled, "sl": sl, "tp": tp, "lev": lev,
                            "eq_before": self._eq_before}
         self._save()
@@ -380,6 +380,46 @@ class SafetyGuard:
         self._log("info", f"建てた: {'ロング' if side == 1 else 'ショート'} {filled} @ {fill:.1f} "
                           f"損切り {sl:.1f}（{lev}倍）")
         return dict(entry=fill, sz=filled, sl=sl, tp=tp, lev=lev)
+
+    # ================= 損切りを動かす（利益を守る方にだけ） =================
+    def move_stop(self, new_sl, price, why=""):
+        """損切りを new_sl に動かす（price は今の価格）。True: 動かした / False: 動かさなかった。
+        守り: 損が大きくなる方には動かさない。今の価格に近すぎる（すぐ発動する）位置には置かない。
+        新しい損切りを置いてから古いのを消すので、損切りが無い時間を作らない。"""
+        if self.kill_mode() == FLATTEN:
+            return False
+        plan = self.st.get("plan")
+        try:
+            pos, _ = self.b.position()
+        except Exception as e:
+            self._log("alert", f"損切りを動かす前の確認ができません: {e}")
+            return False
+        if not pos or not plan:
+            return False
+        side = 1 if pos > 0 else -1
+        if plan["side"] != side or not _good(new_sl):
+            return False
+        old = plan["sl"]
+        if (new_sl - old) * side <= 0:
+            return False                       # 損が大きくなる方・同じ位置には動かさない
+        if not _good(price):
+            return False
+        if (price - new_sl) * side < price * MOVE_STOP_GAP:
+            self._log("block", f"損切りを {new_sl:,.1f} に動かすのを止めました（今の価格 {price:,.1f} に近すぎる）")
+            return False
+        try:
+            self._do("replace_sl", side == -1, abs(pos), new_sl)
+        except Exception as e:
+            self._log("alert", f"損切りを動かせませんでした（前の損切り {old:,.1f} のまま）: {e}")
+            if not self._stops():
+                self._place_exits_or_flatten(side, abs(pos), old, plan.get("tp"))
+            return False
+        plan["sl"] = new_sl
+        self.st["plan"] = plan
+        self._save()
+        self._log("action", f"損切りを動かしました: {old:,.1f} → {new_sl:,.1f}{('（' + why + '）') if why else ''}",
+                  decision="allow", request={"損切り": new_sl, "前の損切り": old})
+        return True
 
     def _place_exits_or_flatten(self, side, sz, sl, tp):
         for attempt in (1, 2):
@@ -541,9 +581,9 @@ class SafetyGuard:
             self._log("alert", "損切り注文がありません。置き直します")
             self._place_exits_or_flatten(side, abs(pos), sl, tp)
             return
-        # 損切りが遠すぎる（上限より大きく損する位置）
+        # 損切りが遠すぎる（上限より大きく損する位置）。利益の側に動いた損切り（追いかけた後）は問題ない
         worst = min(stops) if side == 1 else max(stops)
-        if abs(entry - worst) / entry > self.lim.stop_max * 1.01:
+        if (entry - worst) * side / entry > self.lim.stop_max * 1.01:
             self._log("alert", f"損切り {worst} が遠すぎます")
             self._flatten("損切りが上限より遠い")
             return
@@ -729,6 +769,7 @@ DEFAULT_SETTINGS = {"risk_pct": 2, "capital_cap_jpy": 20000, "max_leverage": 5, 
                     "level_approval": "auto", "mode": "paper"}
 REQUEST_MAX_AGE_H = 24 * 7   # 1週間より古い申請は使わない
 LOOSEN_WAIT_H = 12           # 緩める変更は12時間以上たった次の朝7時から
+MOVE_STOP_GAP = 0.002        # 損切りは今の価格から0.2%以上離す（置いた瞬間に発動しないように）
 HEARTBEAT_GAP_MIN = 30       # 見回りの間がこれより空いたら「止まっていた」とみなす（5分おきの予定）
 COOL_MIN = 10                # 止まっていた後、新しく建てない時間
 

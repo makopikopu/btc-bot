@@ -32,13 +32,15 @@ log = logging.getLogger("bot")
 DEFAULT_CONFIG = {
     "network": "testnet",      # testnet / mainnet（--live のときの注文先）
     "coin": "BTC",
-    "tf": "1h",
+    "tf": "4h",                # 4時間足（2020〜2026年の検証で、1時間足は売買が多すぎて手数料で負けた）
     "trigger": "close",        # close: 足が確定した終値で判断（GitHub で5分おきに動かすのに向く）/ touch
     "pivot_k": 3,
     "init_n": 20,
     "stop_pct": 0.02,
     "rr": 2.0,
-    "risk": 0.02,              # 1回の損失 = 資金のこの割合（10万円までは攻めの2%。安全管理部が資産の倍率で下げる）
+    "exit": "trail",           # trail: 利確を置かず、損切りを直近 trail_n 本の安値（高値）まで追いかけて動かす / fixed: 損切り stop_pct・利確 stop_pct×rr
+    "trail_n": 10,
+    "risk": 0.01,              # 1回の損失 = 資金のこの割合（まず1%で堅実に。勝ちが続いたら資金を足す）
     "max_lev": 5,              # レバレッジ5倍（分離マージン。急変でも失うのは証拠金まで）
     "daily_loss_limit": 0.04,  # その日の損失がこれを超えたら、その日はもう建てない
     "min_notional": 11,        # HyperLiquid の最小注文は $10
@@ -141,7 +143,7 @@ class Bot:
             if self.cfg["trigger"] == "close" and self._can_enter(t):
                 side, lvl = self.zt.entry_signal(r.high, r.low, r.close)
                 if side:
-                    self._enter(side, lvl, why=f"終値 ${r.close:,.0f}")
+                    self._enter(side, lvl, why=f"終値 ${r.close:,.0f}", bars=bars[bars.index <= t])
             before = self._lv()
             if self.zt.update(r.open, r.high, r.low, r.close):
                 # 今は自動承認。慣れてきたら level_approval を "manual" にして決裁する形に切り替える
@@ -157,7 +159,19 @@ class Bot:
                 self.zt.disarm(side)
                 self.notify(f"線 ${lvl:,.0f} から {abs(px / lvl - 1):.1%} 離れているので見送り（追いかけない）")
             elif side:
-                self._enter(side, lvl, why=f"価格 ${px:,.0f} が線にタッチ")
+                self._enter(side, lvl, why=f"価格 ${px:,.0f} が線にタッチ", bars=bars)
+
+        # 損切りを追いかける（確定した足の安値・高値まで。利益を守る方にだけ動く）
+        if self.cfg["exit"] == "trail" and self.pos_side and len(bars):
+            lvl = self._trail_level(self.pos_side, bars)
+            if lvl is not None:
+                self.guard.move_stop(lvl, self.m.mid(), why=f"直近{self.cfg['trail_n']}本の{'安値' if self.pos_side == 1 else '高値'}")
+
+    def _trail_level(self, side, bars):
+        w = bars.tail(self.cfg["trail_n"])
+        if len(w) < self.cfg["trail_n"]:
+            return None
+        return float(w.low.min()) if side == 1 else float(w.high.max())
 
     def _can_enter(self, bar_t):
         """bar_t: 終値判定のときはその足の開始時刻。タッチ判定のときは None（今つくられている足）"""
@@ -170,24 +184,33 @@ class Bot:
         return True
 
     # ---------- 建てる ----------
-    def _enter(self, side, lvl, why):
+    def _enter(self, side, lvl, why, bars=None):
         c = self.cfg
         eq = self.b.equity()
         px = self.m.mid()
-        sz = self.guard.size_for(px, c["stop_pct"])  # 量は安全管理部が手数料・滑り込みで計算する
+        stop_pct, rr = c["stop_pct"], c["rr"]
+        if c["exit"] == "trail":
+            t = self._trail_level(side, bars) if bars is not None else None
+            if t is None:
+                self.notify("足が足りないので、損切りの位置が決められず見送り")
+                return
+            # 損切りは直近の安値（高値）。0.5%〜5%の範囲に収める（安全管理部の決まり）
+            stop_pct, rr = min(max((px - t) * side / px, 0.005), 0.05), None
+        sz = self.guard.size_for(px, stop_pct)  # 量は安全管理部が手数料・滑り込みで計算する
         self.zt.disarm(side)
         if sz * px < c["min_notional"]:
             self.notify(f"資金が少なく最小注文に届かないので見送り（{sz * px:.1f} USD）")
             return
         intent = f"{'L' if side == 1 else 'S'}-{lvl:.1f}-{self.last_bar}"
-        r = self.guard.open_position(side, sz, px, c["stop_pct"], c["rr"], intent)
+        r = self.guard.open_position(side, sz, px, stop_pct, rr, intent)
         if r is None:
             return
         self.pos_side = side
         self.pos_info = dict(entry=r["entry"], sz=r["sz"], level=lvl, t=self.m.now_ms(), eq_before=eq)
         name = "ロング" if side == 1 else "ショート"
+        tp = f"利確 ${r['tp']:,.0f}" if r.get("tp") else "利確なし（損切りを追いかけます）"
         self.notify(f"📈 {name} {r['sz']:.5f} BTC @ ${r['entry']:,.0f}（{why}）"
-                    f"損切り ${r['sl']:,.0f} / 利確 ${r['tp']:,.0f}")
+                    f"損切り ${r['sl']:,.0f} / {tp}")
 
     # ---------- 決済の検知 ----------
     def _position_check(self):
@@ -206,7 +229,7 @@ class Bot:
         self.guard.audit()  # 残った片方の注文は安全管理部が消す
         eq = self.b.equity()
         pnl = eq - self.pos_info.get("eq_before", eq)
-        self.notify(f"{'✅ 利確' if pnl > 0 else '❌ 損切り'}  損益 {pnl:+.2f} USD / 資金 {eq:,.2f} USD")
+        self.notify(f"{'✅ 利益で決済' if pnl > 0 else '❌ 損失で決済'}  損益 {pnl:+.2f} USD / 資金 {eq:,.2f} USD")
         self._record(pnl, eq)
         self.pos_side = 0
         # 決済が起きた足（今つくられている足）の間は建て直さない

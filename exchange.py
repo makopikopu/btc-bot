@@ -29,7 +29,7 @@ def round_sz(sz, sz_decimals=5):
 
 
 # ---------------- 注文の門（安全管理部だけが開けられる） ----------------
-ORDER_METHODS = ("set_leverage", "market_open", "market_close", "place_tpsl", "cancel_all")
+ORDER_METHODS = ("set_leverage", "market_open", "market_close", "place_tpsl", "replace_sl", "cancel_all")
 
 
 def guarded(fn):
@@ -153,19 +153,36 @@ class HLBroker(Gated):
 
     @guarded
     def place_tpsl(self, close_is_buy, sz, sl_px, tp_px):
-        """損切り（逆指値の成行）と利確（指値）を、決済専用の注文として取引所に置く"""
+        """損切り（逆指値の成行）と利確（指値）を、決済専用の注文として取引所に置く。
+        tp_px が None なら損切りだけ（損切りを追いかけて動かす決済のとき）"""
         sz = round_sz(sz, self.szd)
-        sl_px, tp_px = round_px(sl_px, self.szd), round_px(tp_px, self.szd)
-        orders = [
-            {"coin": self.coin, "is_buy": close_is_buy, "sz": sz, "limit_px": sl_px, "reduce_only": True,
-             "order_type": {"trigger": {"triggerPx": sl_px, "isMarket": True, "tpsl": "sl"}}},
-            {"coin": self.coin, "is_buy": close_is_buy, "sz": sz, "limit_px": tp_px, "reduce_only": True,
-             "order_type": {"limit": {"tif": "Gtc"}}},
-        ]
+        orders = [self._sl_order(close_is_buy, sz, sl_px)]
+        if tp_px is not None:
+            tp_px = round_px(tp_px, self.szd)
+            orders.append({"coin": self.coin, "is_buy": close_is_buy, "sz": sz, "limit_px": tp_px,
+                           "reduce_only": True, "order_type": {"limit": {"tif": "Gtc"}}})
         st = _check(self.ex.bulk_orders(orders))
         for s in st:
             if "error" in s:
                 raise RuntimeError(f"損切り・利確の注文が通りませんでした: {s}")
+        return st
+
+    def _sl_order(self, close_is_buy, sz, sl_px):
+        sl_px = round_px(sl_px, self.szd)
+        return {"coin": self.coin, "is_buy": close_is_buy, "sz": sz, "limit_px": sl_px, "reduce_only": True,
+                "order_type": {"trigger": {"triggerPx": sl_px, "isMarket": True, "tpsl": "sl"}}}
+
+    @guarded
+    def replace_sl(self, close_is_buy, sz, sl_px):
+        """損切りを動かす。先に新しい損切りを置き、置けたのを確かめてから古い損切りを消す
+        （途中で失敗しても、損切りが1つも無い時間を作らない）"""
+        old = [o["oid"] for o in self.open_orders() if o.get("isTrigger") and o.get("reduceOnly")]
+        st = _check(self.ex.bulk_orders([self._sl_order(close_is_buy, round_sz(sz, self.szd), sl_px)]))
+        for s in st:
+            if "error" in s:
+                raise RuntimeError(f"新しい損切りが通りませんでした: {s}")
+        for oid in old:
+            self.ex.cancel(self.coin, oid)
         return st
 
     def open_orders(self):
@@ -253,7 +270,11 @@ class PaperBroker(Gated):
 
     @guarded
     def place_tpsl(self, close_is_buy, sz, sl_px, tp_px):
-        self.orders = [dict(kind="sl", px=sl_px), dict(kind="tp", px=tp_px)]
+        self.orders = [dict(kind="sl", px=sl_px)] + ([dict(kind="tp", px=tp_px)] if tp_px is not None else [])
+
+    @guarded
+    def replace_sl(self, close_is_buy, sz, sl_px):
+        self.orders = [o for o in self.orders if o["kind"] != "sl"] + [dict(kind="sl", px=sl_px)]
 
     def open_orders(self):
         return list(self.orders)

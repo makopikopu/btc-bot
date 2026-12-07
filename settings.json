@@ -1,9 +1,27 @@
 {
  "_説明": "本社ページで社長が申請した設定。秘書（Claude）が申請記録をつけて書き、安全管理部が検査してから使う。values を変えるときは、changes に申請記録（id・key・from・to・requested_by・requested_at）を必ず足す。",
  "values": {
-  "risk_pct": 2, "capital_cap_jpy": 20000, "max_leverage": 5, "stop_pct": 2, "rr": 2,
-  "daily_loss_pct": 4, "alert_15m_pct": 3, "alert_1h_pct": 5, "trigger": "close",
-  "level_approval": "auto", "mode": "paper"
+  "risk_pct": 1,
+  "capital_cap_jpy": 20000,
+  "max_leverage": 5,
+  "stop_pct": 2,
+  "rr": 2,
+  "daily_loss_pct": 4,
+  "alert_15m_pct": 3,
+  "alert_1h_pct": 5,
+  "trigger": "close",
+  "level_approval": "auto",
+  "mode": "paper"
  },
- "changes": []
+ "changes": [
+  {
+   "id": "2026-12-07-risk-1pct",
+   "key": "risk_pct",
+   "from": 2,
+   "to": 1,
+   "requested_by": "社長",
+   "requested_at": "2026-12-07T21:57:00+09:00",
+   "reason": "新しい戦略（4時間足・損切りを追いかける）を堅実に始めるため。勝ちが続いたら資金を足す"
+  }
+ ]
 }
