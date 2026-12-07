@@ -1,6 +1,6 @@
 {
- "day": null,
- "day_start_eq": null,
+ "day": "2026-12-07",
+ "day_start_eq": 130,
  "day_halted": false,
  "intents": [],
  "plan": null,
@@ -10,7 +10,25 @@
  "loss_streak": 0,
  "last_halt_day": null,
  "api_fails": 0,
- "start_equity": null,
+ "start_equity": 130,
  "loss_run": 0,
- "rest_until": 0
+ "rest_until": 0,
+ "settings": {
+  "risk_pct": 1,
+  "capital_cap_jpy": 20000,
+  "max_leverage": 5,
+  "stop_pct": 2,
+  "rr": 2,
+  "daily_loss_pct": 4,
+  "alert_15m_pct": 3,
+  "alert_1h_pct": 5,
+  "trigger": "close",
+  "level_approval": "auto",
+  "mode": "paper"
+ },
+ "settings_pending": [],
+ "settings_done": [
+  "2026-12-07-risk-1pct"
+ ],
+ "heartbeat": 1796651149917
 }
