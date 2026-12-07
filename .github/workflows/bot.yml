@@ -1,0 +1,47 @@
+# 取引部のボット。5分おきに1回分だけ処理して終わる。
+# 注文はすべて安全管理部（safety.py）を通る。状態は bot-state ブランチに保存する。
+name: bot
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:            # 緊急ボタン（safety.yml）と同時に動かない
+  group: karakkaze-state
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 安全管理部のテスト（通らなければ動かさない）
+        run: python test_safety.py
+      - run: scripts/state.sh pull
+      - name: 1回分の処理
+        env:
+          HL_SECRET_KEY: ${{ secrets.HL_SECRET_KEY }}
+          HL_ACCOUNT_ADDRESS: ${{ secrets.HL_ACCOUNT_ADDRESS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          OWNER_ALLOW_LIVE: ${{ vars.OWNER_ALLOW_LIVE }}
+          BOT_NETWORK: ${{ vars.BOT_NETWORK }}
+        run: |
+          # BOT_NETWORK: 未設定 / paper → ペーパー取引、testnet → テストネットで注文、mainnet → 本番
+          echo "{\"network\": \"${BOT_NETWORK:-paper}\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
+          if [ "${BOT_NETWORK:-paper}" = "paper" ]; then
+            python bot.py --once --state state
+          else
+            python bot.py --once --live --state state
+          fi
+      - name: 状態を保存
+        if: always()
+        run: scripts/state.sh push
+

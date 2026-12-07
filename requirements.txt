@@ -1,0 +1,5 @@
+hyperliquid-python-sdk==0.24.1
+eth-account==0.13.7
+pandas==3.0.5
+numpy==2.5.3
+requests==2.34.2

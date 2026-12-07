@@ -1,0 +1,9 @@
+data/
+results/
+bot.log
+trades.csv
+config.json
+.env
+__pycache__/
+safety_state.json
+safety_log.jsonl

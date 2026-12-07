@@ -1,0 +1,13 @@
+{
+  "network": "testnet",
+  "tf": "1h",
+  "trigger": "touch",
+  "stop_pct": 0.02,
+  "rr": 2.0,
+  "risk": 0.02,
+  "max_lev": 5,
+  "daily_loss_limit": 0.04,
+  "max_chase": 0.005,
+  "paper_equity": 130,
+  "level_approval": "auto"
+}

@@ -1,0 +1,54 @@
+# 緊急ボタン。本社ページのボタンから開いて「Run workflow」で実行する。
+# 実行できるのはリポジトリの持ち主（社長）だけ。AI や他の人が押しても何もしない。
+name: safety
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "何をするか"
+        required: true
+        type: choice
+        options: [stop, flatten, resume, drill, rebase, status, init]
+      reason:
+        description: "理由（記録に残ります）"
+        required: false
+        default: "社長がボタンで操作"
+permissions:
+  contents: write
+concurrency:
+  group: karakkaze-state
+  cancel-in-progress: false
+jobs:
+  act:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: scripts/state.sh pull
+      - name: 安全管理部へ
+        env:
+          ACTION: ${{ inputs.action }}
+          REASON: ${{ inputs.reason }}
+          SAFETY_STATE_DIR: state
+        run: python safety.py "$ACTION" "$REASON"
+      - name: すぐに見回り（全部決済はここで実行される）
+        if: inputs.action == 'flatten' || inputs.action == 'stop'
+        env:
+          HL_SECRET_KEY: ${{ secrets.HL_SECRET_KEY }}
+          HL_ACCOUNT_ADDRESS: ${{ secrets.HL_ACCOUNT_ADDRESS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          OWNER_ALLOW_LIVE: ${{ vars.OWNER_ALLOW_LIVE }}
+          BOT_NETWORK: ${{ vars.BOT_NETWORK }}
+        run: |
+          echo "{\"network\": \"${BOT_NETWORK:-paper}\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
+          if [ "${BOT_NETWORK:-paper}" = "paper" ]; then python bot.py --audit-only --state state
+          else python bot.py --audit-only --live --state state; fi
+      - name: 状態を保存
+        if: always()
+        run: scripts/state.sh push

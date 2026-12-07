@@ -1,0 +1,23 @@
+# 公開リポジトリでは、60日間動きが無いと GitHub が予定の実行（5分おきのボット）を止めてしまう。
+# 月に1回、main に空の記録を足し、ボットの予定の実行を有効に戻しておく。
+name: keepalive
+on:
+  schedule:
+    - cron: "17 3 1 * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  keep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git config user.name "karakkaze-bot"
+          git config user.email "karakkaze-bot@users.noreply.github.com"
+          git commit --allow-empty -m "keepalive（月に1回）"
+          git push
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/bot.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
