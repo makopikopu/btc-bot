@@ -35,8 +35,10 @@ jobs:
           BOT_NETWORK: ${{ vars.BOT_NETWORK }}
         run: |
           # BOT_NETWORK: 未設定 / paper → ペーパー取引、testnet → テストネットで注文、mainnet → 本番
-          echo "{\"network\": \"${BOT_NETWORK:-paper}\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
-          if [ "${BOT_NETWORK:-paper}" = "paper" ]; then
+          NET=$(printf '%s' "${BOT_NETWORK}" | tr -d '[:space:]')  # 貼り付けで入った改行・空白を取る
+          NET=${NET:-paper}
+          echo "{\"network\": \"$NET\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
+          if [ "$NET" = "paper" ]; then
             python bot.py --once --state state
           else
             python bot.py --once --live --state state

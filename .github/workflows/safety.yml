@@ -46,8 +46,10 @@ jobs:
           OWNER_ALLOW_LIVE: ${{ vars.OWNER_ALLOW_LIVE }}
           BOT_NETWORK: ${{ vars.BOT_NETWORK }}
         run: |
-          echo "{\"network\": \"${BOT_NETWORK:-paper}\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
-          if [ "${BOT_NETWORK:-paper}" = "paper" ]; then python bot.py --audit-only --state state
+          NET=$(printf '%s' "${BOT_NETWORK}" | tr -d '[:space:]')  # 貼り付けで入った改行・空白を取る
+          NET=${NET:-paper}
+          echo "{\"network\": \"$NET\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
+          if [ "$NET" = "paper" ]; then python bot.py --audit-only --state state
           else python bot.py --audit-only --live --state state; fi
       - name: 状態を保存
         if: always()
