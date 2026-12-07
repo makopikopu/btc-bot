@@ -1,0 +1,16 @@
+{
+ "day": null,
+ "day_start_eq": null,
+ "day_halted": false,
+ "intents": [],
+ "plan": null,
+ "level_changes": [],
+ "unknown_fill": false,
+ "halts": [],
+ "loss_streak": 0,
+ "last_halt_day": null,
+ "api_fails": 0,
+ "start_equity": null,
+ "loss_run": 0,
+ "rest_until": 0
+}
