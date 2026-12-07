@@ -10,7 +10,7 @@
  "loss_streak": 0,
  "last_halt_day": null,
  "api_fails": 0,
- "start_equity": 130,
+ "start_equity": null,
  "loss_run": 0,
  "rest_until": 0,
  "settings": {
