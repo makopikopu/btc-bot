@@ -1,5 +1,5 @@
 {
- "day": "2026-12-08",
+ "day": "2026-12-09",
  "day_start_eq": 999.0,
  "day_halted": false,
  "intents": [],
@@ -30,6 +30,6 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796766950474,
+ "heartbeat": 1796767285317,
  "cool_until": 1796763943783
 }
