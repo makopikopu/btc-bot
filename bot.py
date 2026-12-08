@@ -206,7 +206,8 @@ class Bot:
         if r is None:
             return
         self.pos_side = side
-        self.pos_info = dict(entry=r["entry"], sz=r["sz"], level=lvl, t=self.m.now_ms(), eq_before=eq)
+        self.pos_info = dict(entry=r["entry"], sz=r["sz"], level=lvl, t=self.m.now_ms(), eq_before=eq,
+                             tpnl_before=self.guard.trade_pnl())
         name = "ロング" if side == 1 else "ショート"
         tp = f"利確 ${r['tp']:,.0f}" if r.get("tp") else "利確なし（損切りを追いかけます）"
         self.notify(f"📈 {name} {r['sz']:.5f} BTC @ ${r['entry']:,.0f}（{why}）"
@@ -228,7 +229,9 @@ class Bot:
         # 取引所で損切りか利確が発動して、ポジションがなくなった
         self.guard.audit()  # 残った片方の注文は安全管理部が消す
         eq = self.b.equity()
-        pnl = eq - self.pos_info.get("eq_before", eq)
+        tp, before = self.guard.trade_pnl(), self.pos_info.get("tpnl_before")
+        # 取引の損益が取れれば、持っている間の入金・出金を除いて数える
+        pnl = tp - before if tp is not None and before is not None else eq - self.pos_info.get("eq_before", eq)
         self.notify(f"{'✅ 利益で決済' if pnl > 0 else '❌ 損失で決済'}  損益 {pnl:+.2f} USD / 資金 {eq:,.2f} USD")
         self._record(pnl, eq)
         self.pos_side = 0

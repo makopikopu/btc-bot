@@ -120,6 +120,8 @@ class SafetyGuard:
                 "last_halt_day": None,
                 "api_fails": 0,           # 取引所に続けて届かなかった回数
                 "start_equity": None,     # 始めた時の資金（資産の倍率・減り幅の基準）
+                "start_ms": None,         # 始めた時刻。取引の損益はここから数える（入金・出金は含めない）
+                "day_start_tpnl": None,   # その日の始めの、取引の損益の累計
                 "loss_run": 0,            # 続けて負けた回数
                 "rest_until": 0}          # 連敗で休む期限（ミリ秒）
         problem = None
@@ -134,9 +136,21 @@ class SafetyGuard:
                 problem = f"状態ファイルが壊れている（{e}）"
         elif self.require_state:
             problem = "状態ファイルが見つからない"
+        if problem is None and not os.path.exists(self.state_path) and _log_has_records(self.log_path):
+            problem = "状態ファイルが無いのに監査記録が残っている（作り直された可能性）"
         if problem:
+            got = _recover_from_log(self.log_path)
+            for k in ("start_equity", "start_ms", "start_tpnl_offset", "rest_until"):
+                if got.get(k) is not None:
+                    base[k] = got[k]
+            for h in got.get("halts", []):
+                if h not in base["halts"]:
+                    base["halts"].append(h)
+            if got:
+                problem += "。監査記録から、始めた時の資金・停止を戻しました"
             at = datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")
             base["halts"].append({"mode": HALT_NEW, "reason": problem + "。停止が消えた可能性があるので止めます", "at": at})
+            base["baseline_unknown"] = base["start_equity"] is None and _log_has_records(self.log_path)
             self._pending_alert = problem
         return base
 
@@ -173,7 +187,8 @@ class SafetyGuard:
         at = datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")
         self.st["halts"].append({"mode": mode, "reason": why, "at": at})
         self._save()
-        self._log("stop", f"緊急停止: {'新規停止' if mode == HALT_NEW else '全部決済'}（{why}）")
+        self._log("stop", f"緊急停止: {'新規停止' if mode == HALT_NEW else '全部決済'}（{why}）",
+                  halt={"mode": mode, "reason": why, "at": at})
 
     def resume(self, by="社長"):
         old = self.st["halts"]
@@ -181,7 +196,43 @@ class SafetyGuard:
         self.st["loss_streak"] = 0
         self._save()
         self._log("action", f"{by}が停止を解除しました（解除した停止: {len(old)} 件）",
-                  released=old)
+                  released=old, resumed=True)
+
+    # ================= 取引の損益（入金・出金を含めない） =================
+    # 口座の資金は入金・出金でも増減する。損失の判定（20%停止・日次損失・連敗）は、
+    # 取引所の約定・資金調達料・含み損益から数えた「取引の損益」で行う。
+    # 取れないときは、これまでどおり資金の増減で判断する（出金も損に見えるが、損を見逃すよりよい）。
+    def trade_pnl(self):
+        """始めた時からの取引の損益（USD）。取れなければ None"""
+        since = self.st.get("start_ms")
+        if not since or not hasattr(self.b, "trading_pnl"):
+            return None
+        try:
+            v = self.b.trading_pnl(since)
+            if not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError(f"数字でない（{v}）")
+        except Exception as e:
+            if not self.st.get("tpnl_failing"):
+                self.st["tpnl_failing"] = True
+                self._save()
+                self._log("alert", f"取引の損益が取れません（{e}）。取れるまで、資金の増減で損失を判断します"
+                                   "（出金も損失に見えます）")
+            return None
+        if self.st.get("tpnl_failing"):
+            self.st["tpnl_failing"] = False
+            self._save()
+            self._log("info", "取引の損益がまた取れるようになりました")
+        return float(v) + self.st.get("start_tpnl_offset", 0.0)
+
+    def _baseline_offset(self, eq):
+        """数え始めの時点で、取引の損益が (資金 − 始めた時の資金) になるように合わせる数。
+        数え始めにポジションを持っていても、その含み損益を二重に数えないため"""
+        try:
+            raw = self.b.trading_pnl(self.st["start_ms"]) if hasattr(self.b, "trading_pnl") else 0.0
+            raw = raw if isinstance(raw, (int, float)) and math.isfinite(raw) else 0.0
+        except Exception:
+            raw = 0.0
+        return round((eq - self.st["start_equity"]) - raw, 6)
 
     def set_kill(self, mode, why=""):
         """古い呼び方。NORMAL は resume と同じ"""
@@ -198,19 +249,19 @@ class SafetyGuard:
         t = datetime.fromtimestamp(self.now_ms() / 1000, JST) - timedelta(hours=DAY_START_HOUR)
         return t.date()
 
-    def _day_check(self, eq):
+    def _day_check(self, eq, tp=None):
         today = self._trading_day()
         d = today.isoformat()
         if d != self.st["day"]:
             was_halted = self.st["day_halted"]
-            self.st.update(day=d, day_start_eq=eq, day_halted=False, level_changes=[])
+            self.st.update(day=d, day_start_eq=eq, day_start_tpnl=tp, day_halted=False, level_changes=[])
             last = self.st["last_halt_day"]
             if last and last != (today - timedelta(days=1)).isoformat():
                 self.st["loss_streak"] = 0   # 上限で止まらなかった日を挟んだら数え直し
             self._save()
             if was_halted and self.kill_mode() == NORMAL:
                 self._log("action", f"日付が変わったので再開します（資金 {eq:,.2f} USD から）")
-        elif not self.st["day_halted"] and eq < self.st["day_start_eq"] * (1 - self.lim.daily_loss):
+        elif not self.st["day_halted"] and self._day_lost(eq, tp) > self.st["day_start_eq"] * self.lim.daily_loss:
             last = self.st["last_halt_day"]
             yesterday = (today - timedelta(days=1)).isoformat()
             self.st["loss_streak"] = self.st["loss_streak"] + 1 if last == yesterday else 1
@@ -222,6 +273,12 @@ class SafetyGuard:
             else:
                 self._log("stop", f"今日の損失が {self.lim.daily_loss:.0%} を超えたので、今日はもう建てません"
                                   f"（明朝{DAY_START_HOUR}時に再開）")
+
+    def _day_lost(self, eq, tp):
+        """今日の損失（USD、プラスが損）。取引の損益が取れれば入金・出金を除いて数える"""
+        if tp is not None and self.st.get("day_start_tpnl") is not None:
+            return self.st["day_start_tpnl"] - tp
+        return self.st["day_start_eq"] - eq
 
     # ================= 建てる前の検査 =================
     # ---- 損失の見積もり（手数料・滑り込み） ----
@@ -282,7 +339,7 @@ class SafetyGuard:
                 or not math.isfinite(avail) or not (isinstance(sz, (int, float)) and math.isfinite(sz))):
             self.halt(HALT_NEW, f"資金管理の計算がおかしい（資金 {eq}, 使える額 {avail}, 価格 {entry_px}, 量 {sz}）")
             return False, "計算の異常", None
-        self._day_check(eq)
+        self._day_check(eq, self.trade_pnl())
         if self.st["day_halted"]:
             return False, "今日の損失上限に達している", None
         if self.now_ms() < self.st.get("rest_until", 0):
@@ -324,7 +381,8 @@ class SafetyGuard:
             "建てる額": round(notional, 2), "資金に対する倍率": round(notional / eq, 2),
             "レバレッジ": lev, "損切り幅": round(dist, 4),
             "清算までの距離の見積もり": round(1 / lev - self.lim.maint, 4),
-            "今日の損失": round(1 - eq / self.st["day_start_eq"], 4) if self.st.get("day_start_eq") else 0,
+            "今日の損失": round(self._day_lost(eq, self.trade_pnl()) / self.st["day_start_eq"], 4)
+            if self.st.get("day_start_eq") else 0,
             "今日の損失の上限": self.lim.daily_loss,
         }
         return True, "", lev
@@ -347,6 +405,7 @@ class SafetyGuard:
         self._save()
 
         self._eq_before = self.b.equity()
+        self._tpnl_before = self.trade_pnl()
         try:
             self._do("set_leverage", lev)
         except Exception as e:
@@ -374,7 +433,7 @@ class SafetyGuard:
         sl = fill * (1 - side * stop_pct)
         tp = fill * (1 + side * stop_pct * rr) if rr else None   # rr が無い → 利確なし（損切りを追いかける）
         self.st["plan"] = {"side": side, "entry": fill, "sz": filled, "sl": sl, "tp": tp, "lev": lev,
-                           "eq_before": self._eq_before}
+                           "eq_before": self._eq_before, "tpnl_before": self._tpnl_before}
         self._save()
         if not self._place_exits_or_flatten(side, filled, sl, tp):
             return None
@@ -487,8 +546,10 @@ class SafetyGuard:
                 eq = eq if eq is not None else self.b.equity()
             except Exception:
                 eq = None
-            if eq is not None:
-                pnl = eq - plan["eq_before"]
+            tp = self.trade_pnl() if plan.get("tpnl_before") is not None else None
+            if eq is not None or tp is not None:
+                # 取引の損益が取れれば、持っている間の入金・出金を除いて数える
+                pnl = tp - plan["tpnl_before"] if tp is not None else eq - plan["eq_before"]
                 self.st["loss_run"] = self.st.get("loss_run", 0) + 1 if pnl < 0 else 0
                 self._log("info", f"決済: 損益 {pnl:+.2f} USD（{why}）。続けて負けた回数 {self.st['loss_run']}",
                           pnl=round(pnl, 4))
@@ -496,7 +557,8 @@ class SafetyGuard:
                     until = _next_morning(datetime.fromtimestamp(self.now_ms() / 1000, JST))
                     self.st.update(rest_until=int(until.timestamp() * 1000), loss_run=0)
                     self._save()
-                    self._log("stop", f"{self.lim.loss_run_rest}連敗したので、{until:%m/%d %H:%M} まで新しく建てません")
+                    self._log("stop", f"{self.lim.loss_run_rest}連敗したので、{until:%m/%d %H:%M} まで新しく建てません",
+                              rest_until=self.st["rest_until"])
         self._save()
 
     # ================= 毎回の見回り =================
@@ -533,14 +595,30 @@ class SafetyGuard:
         if not _good(eq):
             self.halt(HALT_NEW, f"資金の値がおかしい（{eq}）")
             return
-        self._day_check(eq)
         if not self.st.get("start_equity"):
-            self.st["start_equity"] = eq
+            self.st.update(start_equity=eq, start_ms=self.now_ms(), start_tpnl_offset=0.0)
+            self.st["start_tpnl_offset"] = self._baseline_offset(eq)
             self._save()
-            self._log("info", f"始めた時の資金を記録しました: {eq:,.2f} USD")
-        elif eq < self.st["start_equity"] * (1 - self.lim.max_drawdown):
-            self.halt(HALT_NEW, f"資金が始めた時から {self.lim.max_drawdown:.0%} 以上減った"
-                                f"（{self.st['start_equity']:,.2f} → {eq:,.2f} USD）。見直すまで止めます")
+            kind = "alert" if self.st.get("baseline_unknown") else "info"
+            note = "（前の基準が分からないため。それまでの損失はここに含まれません）" if kind == "alert" else ""
+            self._log(kind, f"始めた時の資金を記録しました: {eq:,.2f} USD{note}",
+                      start_equity=eq, start_ms=self.st["start_ms"])
+            self.st["baseline_unknown"] = False
+        elif not self.st.get("start_ms"):
+            # この修正より前に始めた状態ファイル: ここから取引の損益を数える（それまでの取引は無い前提で、記録に残す）
+            self.st["start_ms"] = self.now_ms()
+            self.st["start_tpnl_offset"] = self._baseline_offset(eq)
+            self._save()
+            self._log("info", f"取引の損益をここから数えます（始めた時の資金 {self.st['start_equity']:,.2f} USD、"
+                              f"それまでの増減 {self.st['start_tpnl_offset']:+,.2f} USD は損益に含めます）",
+                      start_equity=self.st["start_equity"], start_ms=self.st["start_ms"],
+                      start_tpnl_offset=self.st["start_tpnl_offset"])
+        tp = self.trade_pnl()
+        self._day_check(eq, tp)
+        lost, basis = (-tp, "取引の損益") if tp is not None else (self.st["start_equity"] - eq, "資金の増減")
+        if lost >= self.st["start_equity"] * self.lim.max_drawdown - 1e-9:   # ちょうど20%でも止める
+            self.halt(HALT_NEW, f"始めた時の資金 {self.st['start_equity']:,.2f} USD から {self.lim.max_drawdown:.0%} 以上の損失"
+                                f"（{basis}で {-lost:+,.2f} USD）。見直すまで止めます")
         if self.st["unknown_fill"]:
             self.st["unknown_fill"] = False
             self._save()
@@ -812,7 +890,7 @@ def limits_from_settings(values, base=None):
 
 class ReadOnlyBroker:
     """読み取り専用の窓口。資金・ポジション・注文を見るだけ。注文の操作は PermissionError"""
-    _ALLOWED = ("equity", "available", "position", "liquidation_px", "open_orders_std", "open_orders")
+    _ALLOWED = ("equity", "available", "position", "liquidation_px", "open_orders_std", "open_orders", "trading_pnl")
 
     def __init__(self, broker):
         object.__setattr__(self, "_b", broker)
@@ -844,6 +922,53 @@ def heartbeat_status(state, now_ms, max_gap_min=HEARTBEAT_GAP_MIN):
         return {"ok": False, "reason": f"{gap:.0f}分動いていない（GitHub が止まっている可能性）",
                 "last": last, "gap_min": round(gap), "halts": halts}
     return {"ok": True, "reason": "動いている", "last": last, "gap_min": round(gap), "halts": halts}
+
+
+def _log_has_records(path):
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _recover_from_log(path):
+    """監査記録から、始めた時の資金・停止・連敗の休みを戻す（状態ファイルが消えた・壊れたとき）"""
+    import re
+    got, halts = {}, []
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        return got
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if "start_equity" in r:
+            got["start_equity"], got["start_ms"] = r["start_equity"], r.get("start_ms")
+            if "start_tpnl_offset" in r:
+                got["start_tpnl_offset"] = r["start_tpnl_offset"]
+        else:
+            m = re.match(r"始めた時の資金を記録しました: ([\d,.]+) USD", r.get("msg", ""))
+            if m:   # この修正より前の記録（時刻は記録の時刻を使う）
+                got["start_equity"] = float(m.group(1).replace(",", ""))
+                got["start_ms"] = int(datetime.fromisoformat(r["t"]).timestamp() * 1000)
+            elif r.get("msg", "").startswith("始めた時の資金を記録し直します"):
+                got.pop("start_equity", None)
+                got.pop("start_ms", None)
+        if r.get("halt"):
+            halts.append(r["halt"])
+        elif r.get("kind") == "stop" and r.get("msg", "").startswith("緊急停止: "):
+            m = re.match(r"緊急停止: (新規停止|全部決済)（(.*)）$", r["msg"])
+            halts.append({"mode": HALT_NEW if not m or m.group(1) == "新規停止" else FLATTEN,
+                          "reason": m.group(2) if m else r["msg"], "at": r.get("t")})
+        if r.get("resumed") or (r.get("kind") == "action" and "停止を解除しました" in r.get("msg", "")):
+            halts = []
+        if r.get("rest_until"):
+            got["rest_until"] = r["rest_until"]
+    if halts:
+        got["halts"] = halts
+    return got
 
 
 def _next_morning(t):

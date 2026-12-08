@@ -188,6 +188,27 @@ class HLBroker(Gated):
     def open_orders(self):
         return [o for o in self.info.frontend_open_orders(self.addr) if o["coin"] == self.coin]
 
+    def trading_pnl(self, since_ms):
+        """since_ms から今までの「取引の損益」（USD）。入金・出金は含まない。
+        = 約定の実現損益 − 手数料 ＋ 資金調達料 ＋ 今の含み損益（口座全体）。
+        形が想定と違う・多すぎて数えきれないときは例外（安全管理部は資金の増減で判断し直す）"""
+        now = int(time.time() * 1000)
+        fills = _all_since(lambda t: self.info.user_fills_by_time(self.addr, t, now), since_ms,
+                           key=lambda f: f["tid"])
+        total = 0.0
+        for f in fills:
+            if f.get("feeToken", "USDC") != "USDC":
+                raise ValueError(f"USDC 以外の手数料（{f.get('feeToken')}）")
+            total += float(f["closedPnl"]) - float(f["fee"])
+        funding = _all_since(lambda t: self.info.user_funding_history(self.addr, t, now), since_ms,
+                             key=lambda r: (r["time"], r["delta"].get("coin")))
+        total += sum(float(r["delta"]["usdc"]) for r in funding)
+        for p in self.info.user_state(self.addr)["assetPositions"]:
+            total += float(p["position"]["unrealizedPnl"])
+        if not math.isfinite(total):
+            raise ValueError(f"取引の損益が数字でない（{total}）")
+        return total
+
     @guarded
     def cancel_all(self):
         for o in self.open_orders():
@@ -203,6 +224,23 @@ class HLBroker(Gated):
             px = float(o.get("triggerPx") or 0) if trig else float(o["limitPx"])
             out.append(dict(kind=kind, px=px, reduce_only=ro))
         return out
+
+
+def _all_since(fetch, since_ms, key, max_pages=50):
+    """時刻で区切って返す記録を、since_ms から全部集める（1回に返る数に上限があるため、続きを取り直す）"""
+    out, seen, t = [], set(), since_ms
+    for _ in range(max_pages):
+        page = fetch(t)
+        if not isinstance(page, list):
+            raise ValueError(f"記録の形がおかしい: {str(page)[:200]}")
+        new = [r for r in page if key(r) not in seen]
+        if not new:
+            return out
+        for r in new:
+            seen.add(key(r))
+        out += new
+        t = max(r["time"] for r in page)   # 同じ時刻の記録の取りこぼしを防ぐため、最後の時刻から取り直す
+    raise RuntimeError("記録が多すぎて数えきれません")
 
 
 def _check(r):
@@ -224,6 +262,7 @@ class PaperBroker(Gated):
         self.entry = None
         self.orders = []  # dict(kind=sl/tp, px)
         self.fills = []
+        self.pnl_log = []   # [時刻, 取引の損益]（手数料はマイナス）。入金・出金はここに入らない
         self.lev = 10
         self.maint = 0.0125  # 維持証拠金率（BTC は最大40倍 → 1/80）
 
@@ -254,11 +293,14 @@ class PaperBroker(Gated):
         self.sz = sz if is_buy else -sz
         self.entry = px
         self.cash -= sz * px * self.taker
+        self.pnl_log.append([self.m.now_ms(), -sz * px * self.taker])
         self.fills.append(dict(t=self.m.now_ms(), kind="open", px=px, sz=self.sz))
         return px, sz
 
     def _close(self, px, fee, kind):
-        self.cash += self.sz * (px - self.entry) - abs(self.sz) * px * fee
+        pnl = self.sz * (px - self.entry) - abs(self.sz) * px * fee
+        self.cash += pnl
+        self.pnl_log.append([self.m.now_ms(), pnl])
         self.fills.append(dict(t=self.m.now_ms(), kind=kind, px=px, sz=-self.sz))
         self.sz, self.entry, self.orders = 0.0, None, []
 
@@ -286,8 +328,17 @@ class PaperBroker(Gated):
     def cancel_all(self):
         self.orders = []
 
+    def trading_pnl(self, since_ms):
+        """since_ms から今までの取引の損益（実現＋含み）。入金・出金は含まない"""
+        real = sum(v for t, v in self.pnl_log if t >= since_ms)
+        return real + (self.sz * (self.m.mid() - self.entry) if self.sz else 0.0)
+
+    def deposit(self, usd):
+        """入金（マイナスなら出金）。ペーパー取引とテストのため"""
+        self.cash += usd
+
     # GitHub では毎回起動し直すので、ペーパー取引の口座をファイルに保存する
-    _KEEP = ("cash", "sz", "entry", "orders", "lev")
+    _KEEP = ("cash", "sz", "entry", "orders", "lev", "pnl_log")
 
     def save(self, path):
         with open(path, "w") as f:

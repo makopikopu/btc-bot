@@ -131,7 +131,7 @@ def 日次損失を超えたらその日は建てない():
     assert open_ok(g, intent="1")
     m.px = 48000                       # 損切り（49000）を割る
     b.check()
-    b.cash -= 30                        # ほかの損も足して3%超えに
+    trade_loss(b, m, 30)                # ほかの損も足して3%超えに
     g.audit()
     assert g.st["day_halted"]
     m.px = 50000
@@ -146,6 +146,17 @@ def at_jst(m, y, mo, d, h, mi=0):
     m.t = int(datetime(y, mo, d, h, mi, tzinfo=timezone(timedelta(hours=9))).timestamp() * 1000)
 
 
+def trade_loss(b, m, usd):
+    """取引で usd だけ損した（入金・出金ではない）。ペーパー取引所の記録にも残す"""
+    b.cash -= usd
+    b.pnl_log.append([m.t, -usd])
+
+
+def set_trade_equity(b, m, eq):
+    """取引の損益で、資金が eq になった"""
+    trade_loss(b, m, b.equity() - eq)
+
+
 def lose_today(m, b, g, intent):
     """損切りで負けて、さらにほかの損も足して日次上限3%を超えさせる"""
     m.t += 11 * 60_000                   # 日をまたいで間が空いた後の様子見（10分）を過ぎてから
@@ -153,7 +164,7 @@ def lose_today(m, b, g, intent):
     assert open_ok(g, intent=intent)
     m.px = 48000
     b.check()
-    b.cash -= 30
+    trade_loss(b, m, 30)
     m.px = 50000
     g.audit()
 
@@ -333,13 +344,13 @@ def 始めた時から20パーセント減ったら社長が解除するまで�
     g = guard_with(m, b)
     g.audit()
     assert g.st["start_equity"] == 1000
-    b.cash = 810
+    set_trade_equity(b, m, 810)
     g.audit()
     assert g.kill_mode() == NORMAL
-    b.cash = 790
+    set_trade_equity(b, m, 790)
     g.audit()
     assert g.kill_mode() == HALT_NEW and "20%" in g.st["halts"][0]["reason"]
-    b.cash = 1000                # 戻っても勝手に解除しない
+    set_trade_equity(b, m, 1000)  # 戻っても勝手に解除しない
     g.audit()
     assert g.kill_mode() == HALT_NEW
 
@@ -1173,7 +1184,7 @@ def 安全管理部はボットやAIを読み込まない():
         elif isinstance(n, ast.ImportFrom):
             mods.add((n.module or "").split(".")[0])
     # 読み込んでよいのは標準ライブラリと取引所とのやり取り（exchange）だけ
-    assert mods <= {"json", "math", "os", "time", "dataclasses", "datetime", "sys", "tempfile", "exchange"}, mods
+    assert mods <= {"json", "math", "os", "time", "dataclasses", "datetime", "sys", "tempfile", "exchange", "re"}, mods
 
 
 @case
@@ -1203,6 +1214,252 @@ def 本物の取引所の窓口ではcheckが無いと答える():
         raise AssertionError("注文の窓口が開いている")
     except PermissionError:
         pass
+
+
+# ---------------- 入金・出金と取引の損益を分ける ----------------
+def started(daily_loss=0.04, **kw):
+    """始めた時の資金を記録した状態（1000 USD）"""
+    m, b, _, msgs = setup(daily_loss=daily_loss, **kw)
+    g = guard_with(m, b, daily_loss=daily_loss, **kw)
+    g.notify = msgs.append
+    g.audit()
+    assert g.st["start_equity"] == 1000 and g.st["start_ms"]
+    return m, b, g, msgs
+
+
+@case
+def 入金で取引の損失は消えず二十パーセントで止まる():
+    # 仕様書の例: 2万円から取引で4千円負けたら止まる。2万円入金しても止まったまま
+    m, b, g, _ = started()
+    trade_loss(b, m, 150)
+    b.deposit(1000)              # 停止の前に入金（資金は 1850。資金だけ見ると増えている）
+    g.audit()
+    assert g.kill_mode() == NORMAL
+    trade_loss(b, m, 50)         # 取引の損失の合計が 200（20%）
+    g.audit()
+    assert g.kill_mode() == HALT_NEW and "取引の損益" in g.st["halts"][0]["reason"]
+    b.deposit(1000)              # 停止中に入金
+    g.audit()
+    assert g.kill_mode() == HALT_NEW
+    assert open_ok(g, intent="1") is None
+
+
+@case
+def 出金しても損失と数えない():
+    m, b, g, _ = started()
+    b.deposit(-500)              # 半分出金（資金だけ見ると50%減）
+    g.audit()
+    assert g.kill_mode() == NORMAL and not g.st["day_halted"]
+    assert open_ok(g, intent="1")
+
+
+@case
+def 持っている間の入金で負けを勝ちと数えない():
+    m, b, g, _ = started(loss_run_rest=2)
+    for i in range(2):
+        m.t += HOUR
+        assert open_ok(g, intent=f"L{i}")
+        b.deposit(300)               # 持っている間に入金
+        m.px = 48000                 # 損切りに届く
+        b.check()
+        m.px = 50000
+        g.audit()
+        assert g.st["plan"] is None
+    assert g.now_ms() < g.st["rest_until"], "2回とも負けなので休みに入るはず"
+
+
+@case
+def ちょうど二十パーセントで止まる():
+    for loss, want in [(199.99, NORMAL), (200.0, HALT_NEW)]:
+        m, b, g, _ = started()
+        trade_loss(b, m, loss)
+        g.audit()
+        assert g.kill_mode() == want, (loss, g.kill_mode())
+
+
+@case
+def 解除しても取引の損失が二十パーセント以上ならまた止まる():
+    m, b, g, _ = started()
+    trade_loss(b, m, 250)
+    g.audit()
+    b.deposit(2000)
+    g.resume()                   # 社長が解除しても、基準は変わらない（損失は消えない）
+    g.audit()
+    assert g.kill_mode() == HALT_NEW
+
+
+@case
+def 取引の損益が取れないときは資金の増減で判断する():
+    m, b, g, msgs = started()
+
+    def broken(since):
+        raise ConnectionError("わざと起こした障害")
+    b.trading_pnl = broken
+    b.deposit(-250)              # 出金だが、取引の損益が分からないので損失とみなす（安全側）
+    for _ in range(3):
+        g.audit()
+    assert g.kill_mode() == HALT_NEW and "資金の増減" in g.st["halts"][0]["reason"]
+    assert sum("取引の損益が取れません" in x for x in msgs) == 1, "警告は続けて出さない"
+
+
+@case
+def 日次損失も入金出金を除いて数える():
+    m, b, g, _ = started(daily_loss=0.03)
+    b.deposit(-100)              # 出金だけ（取引の損失ではない）
+    g.audit()
+    assert not g.st["day_halted"]
+    b.deposit(500)               # 入金で、取引の損失が隠れないこと
+    trade_loss(b, m, 31)
+    g.audit()
+    assert g.st["day_halted"]
+
+
+# ---------------- 再起動・状態ファイルの作り直し ----------------
+def regen(m, b, g, corrupt=False):
+    """状態ファイルを消す（壊す）→ GitHub と同じく、状態ファイル必須で起動し直す"""
+    if corrupt:
+        open(g.state_path, "w").write("{壊れた")
+    else:
+        os.remove(g.state_path)
+    msgs = []
+    g2 = SafetyGuard(b, Limits(), g.dir, notify=msgs.append, now_ms=m.now_ms, require_state=True)
+    return g2, msgs
+
+
+@case
+def 再起動しても二十パーセント停止と基準は残る():
+    m, b, g, _ = started()
+    trade_loss(b, m, 200)
+    g.audit()
+    g2 = SafetyGuard(b, Limits(), g.dir, notify=lambda x: None, now_ms=m.now_ms, require_state=True)
+    assert g2.kill_mode() == HALT_NEW and g2.st["start_equity"] == 1000 and g2.st["start_ms"] == g.st["start_ms"]
+
+
+@case
+def 状態ファイルを消しても監査記録から停止と基準を戻す():
+    for corrupt in (False, True):
+        m, b, g, _ = started()
+        trade_loss(b, m, 200)
+        g.audit()
+        reason = g.st["halts"][0]["reason"]
+        g2, msgs = regen(m, b, g, corrupt)
+        assert g2.st["start_equity"] == 1000 and g2.st["start_ms"] == g.st["start_ms"], corrupt
+        assert any(h["reason"] == reason for h in g2.st["halts"]), "20%停止が戻っていない"
+        assert g2.kill_mode() == HALT_NEW
+        g2.resume()              # 社長が解除しても、基準が今の資金に置き換わらない
+        g2.audit()
+        assert g2.st["start_equity"] == 1000 and g2.kill_mode() == HALT_NEW
+
+
+@case
+def 解除した停止は作り直しても戻らないが新規停止はかかる():
+    m, b, g, _ = started()
+    g.halt(HALT_NEW, "社長が止めた")
+    g.resume()
+    g2, _ = regen(m, b, g)
+    reasons = [h["reason"] for h in g2.st["halts"]]
+    assert "社長が止めた" not in reasons and len(reasons) == 1 and "状態ファイル" in reasons[0]
+
+
+@case
+def 連敗の休みも作り直しで消えない():
+    m, b, g, _ = started(loss_run_rest=2)
+    for i in range(2):
+        m.t += HOUR
+        assert open_ok(g, intent=f"L{i}")
+        m.px = 48000
+        b.check()
+        m.px = 50000
+        g.audit()
+    until = g.st["rest_until"]
+    assert until > m.t
+    g2, _ = regen(m, b, g)
+    assert g2.st["rest_until"] == until
+
+
+@case
+def 状態ファイルだけ消えて監査記録が残っていたら必須でなくても止める():
+    m, b, g, _ = started()
+    os.remove(g.state_path)
+    g2 = SafetyGuard(b, Limits(), g.dir, notify=lambda x: None, now_ms=m.now_ms)   # safety.py init と同じ
+    assert g2.kill_mode() == HALT_NEW and g2.st["start_equity"] == 1000
+
+
+@case
+def 監査記録まで消えたら止めて基準の記録し直しを知らせる():
+    m, b, g, _ = started()
+    trade_loss(b, m, 100)
+    g.audit()
+    os.remove(g.state_path)
+    os.remove(g.log_path)
+    msgs = []
+    g2 = SafetyGuard(b, Limits(), g.dir, notify=msgs.append, now_ms=m.now_ms, require_state=True)
+    assert g2.kill_mode() == HALT_NEW
+
+
+@case
+def この修正より前の状態ファイルから引き継ぐ():
+    m, b, g, _ = started()
+    import json
+    st = json.load(open(g.state_path))
+    for k in ("start_ms", "start_tpnl_offset", "day_start_tpnl"):
+        st.pop(k, None)
+    st["start_equity"] = 1000
+    json.dump(st, open(g.state_path, "w"))
+    trade_loss(b, m, 50)         # 前の版のときにあった損失（資金 950）
+    m.t += 60_000                # 新しい版で初めて動くのは、その後
+    g2 = SafetyGuard(b, Limits(), g.dir, notify=lambda x: None, now_ms=m.now_ms, require_state=True)
+    g2.audit()
+    assert g2.st["start_ms"] and abs(g2.st["start_tpnl_offset"] + 50) < 1e-9
+    assert abs(g2.trade_pnl() + 50) < 1e-9, "前の版の損失も数える"
+    trade_loss(b, m, 150)        # 合わせて200（20%）
+    g2.audit()
+    assert g2.kill_mode() == HALT_NEW
+
+
+@case
+def HyperLiquidの取引の損益を記録から数える():
+    from exchange import HLBroker
+    hb = HLBroker.__new__(HLBroker)
+    hb.addr = "0xtest"
+    fills = [{"time": 1000 + i, "tid": i, "closedPnl": "1.0", "fee": "0.1", "feeToken": "USDC"} for i in range(2000)]
+    fills += [{"time": 2999, "tid": 5000, "closedPnl": "-3.0", "fee": "0.2", "feeToken": "USDC"}]
+    calls = []
+
+    class Info:
+        def user_fills_by_time(self, addr, t, now):
+            calls.append(t)
+            got = [f for f in fills if f["time"] >= t]
+            return got[:2000]
+
+        def user_funding_history(self, addr, t, now):
+            return [{"time": 1500, "delta": {"coin": "BTC", "usdc": "-0.5"}}] if t <= 1500 else []
+
+        def user_state(self, addr):
+            return {"assetPositions": [{"position": {"coin": "BTC", "unrealizedPnl": "2.5"}}]}
+    hb.info = Info()
+    want = 2000 * 0.9 + (-3.2) - 0.5 + 2.5
+    assert abs(hb.trading_pnl(0) - want) < 1e-6, hb.trading_pnl(0)
+    assert len(calls) >= 2, "2000件を超えたら続きを取る"
+    fills.append({"time": 3000, "tid": 6000, "closedPnl": "0", "fee": "1", "feeToken": "HYPE"})
+    try:
+        hb.trading_pnl(0)
+        raise AssertionError("USDC 以外の手数料は数えられないので例外にする")
+    except ValueError:
+        pass
+
+
+@case
+def 持っている間に数え始めても含み損益を二重に数えない():
+    m, b, _, _ = setup()
+    g = guard_with(m, b)
+    with b.gate():
+        b.market_open(True, 0.01)      # 始めた時の記録より前から持っていた
+    m.px = 49000                       # 含み損 約10 USD
+    g.audit()                          # ここで始めた時の資金を記録
+    assert abs(g.trade_pnl()) < 1e-6, g.trade_pnl()
+    m.px = 48000                       # さらに 10 USD の含み損
+    assert abs(g.trade_pnl() + 10) < 0.2, g.trade_pnl()
 
 
 if __name__ == "__main__":
