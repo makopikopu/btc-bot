@@ -21,6 +21,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from hyperliquid.utils import constants  # noqa: E402
+
 from exchange import HLBroker, HLMarket  # noqa: E402
 from safety import NORMAL, Limits, SafetyGuard  # noqa: E402
 
@@ -35,13 +37,20 @@ def ok(name, cond, detail=""):
         raise AssertionError(name)
 
 
+def make_broker():
+    return HLBroker(os.environ["HL_SECRET_KEY"], os.environ["HL_ACCOUNT_ADDRESS"], testnet=True)
+
+
 def main():
     net = (os.environ.get("BOT_NETWORK") or "").strip()
     if net != "testnet":
         raise SystemExit(f"BOT_NETWORK が testnet ではない（{net!r}）ので何もしません")
     market = HLMarket(testnet=True)
-    broker = HLBroker(os.environ["HL_SECRET_KEY"], os.environ["HL_ACCOUNT_ADDRESS"], testnet=True)
-    ok("接続先がテストネット", "testnet" in broker.ex.base_url and "testnet" in market.base_url, broker.ex.base_url)
+    broker = make_broker()
+    # 注文の送り先も署名もテストネット（SDK は送り先が本番の住所のときだけ本番用に署名する）
+    ok("接続先がテストネット", broker.ex.base_url == constants.TESTNET_API_URL
+       and market.base_url == constants.TESTNET_API_URL and broker.ex.base_url != constants.MAINNET_API_URL,
+       broker.ex.base_url)
 
     state = os.environ.get("CHECK_STATE_DIR") or tempfile.mkdtemp()
     os.makedirs(state, exist_ok=True)
@@ -91,18 +100,26 @@ def main():
                 broker.ex.cancel(broker.coin, o["oid"])
         ok("損切りを消した", not g._stops())
         g.audit()
+        if not g._stops() and broker.position()[0]:
+            g._flatten("損切りを置き直せなかったので、すぐ閉じる")   # 安全管理部が閉じていなければ、ここで閉じる
         ok("見回りが損切りを置き直した", len(g._stops()) == 1, f"{g._stops()}")
     finally:
-        # 7. 決済（必ず）
+        # 7. 決済（必ず。途中で失敗しても）
         if broker.position()[0]:
             g._flatten("テストネットでの動作確認の終わり")
-    pos, _ = broker.position()
-    ok("決済してポジションが無い", pos == 0)
-    ok("決済後に注文が残っていない", not broker.open_orders())
-    time.sleep(3)
+        if broker.position()[0] == 0 and broker.open_orders():
+            with broker.gate():
+                broker.cancel_all()
+    time.sleep(5)
+    # 取引所に、新しくつなぎ直して確かめる（手元の記録ではなく、取引所の今の状態）
+    fresh = make_broker()
+    pos, _ = fresh.position()
+    ok("決済してポジションが無い（取引所で再確認）", pos == 0, f"{pos}")
+    left = fresh.open_orders()
+    ok("未約定の注文が残っていない（取引所で再確認）", not left, f"{left}")
     eq1 = broker.equity()
     tp = broker.trading_pnl(t_start)
-    ok("取引所の約定から数えた取引の損益と、資金の増減が合う", abs(tp - (eq1 - eq0)) < 0.05,
+    ok("取引所の約定から数えた取引の損益と、資金の増減が合う", abs(tp - (eq1 - eq0)) < 0.01,
        f"取引の損益 {tp:+.4f} / 資金の増減 {eq1 - eq0:+.4f} USD")
     closed = [json.loads(x) for x in open(os.path.join(state, "safety_log.jsonl"), encoding="utf-8")
               if '"pnl"' in x]
