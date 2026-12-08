@@ -1,6 +1,6 @@
 {
- "day": "2026-12-07",
- "day_start_eq": 130,
+ "day": "2026-12-08",
+ "day_start_eq": 999.0,
  "day_halted": false,
  "intents": [],
  "plan": null,
@@ -30,6 +30,6 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796679002342,
- "cool_until": 1796679602342
+ "heartbeat": 1796697315598,
+ "cool_until": 1796697915598
 }
