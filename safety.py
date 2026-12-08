@@ -104,8 +104,9 @@ class SafetyGuard:
         self._pending_alert = None
         self._last_checks = {}
         self._eq_before = None
-        self._hb_saved = 0
         self.st = self._load()
+        # ファイルに書いてある生存の記録（ハートビート）の時刻。保存するかどうかはこれと比べる
+        self._hb_on_disk = self.st.get("heartbeat") or 0
         if self._pending_alert:
             self._save()
             self._log("stop", f"緊急停止: {self._pending_alert}。社長が確認して解除するまで止めます")
@@ -140,11 +141,11 @@ class SafetyGuard:
         return base
 
     def _save(self):
-        self._hb_saved = self.now_ms()
         tmp = self.state_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(self.st, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.state_path)
+        self._hb_on_disk = self.st.get("heartbeat") or 0
 
     def _log(self, kind, msg, **kw):
         rec = {"t": datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds"),
@@ -504,12 +505,16 @@ class SafetyGuard:
         # 生存の記録（ハートビート）。前回から間が空いていたら、GitHub が止まっていた可能性がある
         now = self.now_ms()
         last = self.st.get("heartbeat")
-        if last and now - last > HEARTBEAT_GAP_MIN * 60_000:
+        gap = bool(last and now - last > HEARTBEAT_GAP_MIN * 60_000)
+        if gap:
             self.st["cool_until"] = now + COOL_MIN * 60_000
             self._log("alert", f"前回の見回りから {(now - last) / 60_000:.0f} 分空いていました（GitHub が止まっていた可能性）。"
                                f"損切りを確かめ、{COOL_MIN}分は新しく建てません")
         self.st["heartbeat"] = now
-        if now - self._hb_saved >= 4 * 60_000:  # ファイルに書くのは4分に1回で十分（5分おきに動く予定）
+        # ファイルの時刻が4分以上古ければ書く（つなぎっぱなしで数秒おきに動くときに書きすぎないため）。
+        # 「最後に保存した時刻」ではなく「ファイルにある時刻」と比べる。GitHub では毎回起動し直し、
+        # 見回りの前に設定の検査などで保存が起きるので、前者と比べると時刻が書かれないままになっていた
+        if gap or now - self._hb_on_disk >= HB_SAVE_MIN * 60_000:
             self._save()
         try:
             eq = self.b.equity()
@@ -772,6 +777,7 @@ LOOSEN_WAIT_H = 12           # 緩める変更は12時間以上たった次の�
 MOVE_STOP_GAP = 0.002        # 損切りは今の価格から0.2%以上離す（置いた瞬間に発動しないように）
 HEARTBEAT_GAP_MIN = 30       # 見回りの間がこれより空いたら「止まっていた」とみなす（5分おきの予定）
 COOL_MIN = 10                # 止まっていた後、新しく建てない時間
+HB_SAVE_MIN = 4              # 生存の記録をファイルに書くのは、ファイルの時刻がこれより古いとき
 
 
 def _check_value(key, v):

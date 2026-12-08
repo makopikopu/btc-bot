@@ -993,6 +993,121 @@ def 五分おきなら様子見にならない():
     assert not any("空いて" in x for x in msgs) and open_ok(g)
 
 
+# ---- GitHub と同じく、毎回起動し直す形（安全管理部を毎回作り直す） ----
+def restart_run(m, b, d, msgs):
+    """GitHub の1回分: 起動 → 設定の検査（ここで保存が起きる）→ 見回り。安全管理部を返す"""
+    from safety import DEFAULT_SETTINGS
+    g = SafetyGuard(b, Limits(), d, notify=msgs.append, now_ms=m.now_ms, require_state=True)
+    g.review_settings({"values": dict(DEFAULT_SETTINGS), "changes": []})
+    g.audit()
+    return g
+
+
+def restart_setup():
+    m, b = Mkt(), None
+    b = Faulty(m)
+    d = tempfile.mkdtemp()
+    SafetyGuard(b, Limits(), d, notify=lambda x: None, now_ms=m.now_ms)._save()   # init と同じ
+    return m, b, d, []
+
+
+def disk_state(d):
+    import json
+    return json.load(open(os.path.join(d, "safety_state.json")))
+
+
+@case
+def 起動し直す五分おきでも様子見にならない():
+    m, b, d, msgs = restart_setup()
+    for _ in range(24):                        # 2時間分
+        g = restart_run(m, b, d, msgs)
+        assert disk_state(d)["heartbeat"] == m.t, "生存の記録がファイルに書かれていない"
+        m.t += 5 * 60_000
+    m.t -= 5 * 60_000
+    assert not any("空いて" in x for x in msgs), msgs
+    assert open_ok(g, intent="1")
+
+
+@case
+def 起動の間が四分より短くても様子見にならない():
+    m, b, d, msgs = restart_setup()
+    for step in [3, 6, 3, 3, 3, 7, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]:   # 不ぞろいな間隔（分）
+        g = restart_run(m, b, d, msgs)
+        m.t += step * 60_000
+    g = restart_run(m, b, d, msgs)
+    assert not any("空いて" in x for x in msgs), msgs
+    assert m.t - disk_state(d)["heartbeat"] < 4 * 60_000 + 1
+    assert open_ok(g, intent="1")
+
+
+@case
+def 起動し直しても本当に止まっていたら十分は建てない():
+    m, b, d, msgs = restart_setup()
+    restart_run(m, b, d, msgs)
+    m.t += 45 * 60_000                         # GitHub が45分止まっていた
+    g = restart_run(m, b, d, msgs)
+    assert sum("空いて" in x for x in msgs) == 1
+    assert disk_state(d)["cool_until"] == m.t + 10 * 60_000   # 様子見の期限もファイルに残る
+    assert open_ok(g, intent="1") is None
+    m.t += 5 * 60_000                          # 次の回（起動し直し）でも様子見は続く
+    g = restart_run(m, b, d, msgs)
+    assert sum("空いて" in x for x in msgs) == 1, "1回の停止で警告が続いてはいけない"
+    assert open_ok(g, intent="2") is None
+    m.t += 5 * 60_000                          # 止まってから10分たった回
+    g = restart_run(m, b, d, msgs)
+    assert open_ok(g, intent="3")
+
+
+@case
+def 生存確認の境目():
+    # 30分ちょうどは止まっていたとみなさない。30分を1ミリ秒でも超えたら様子見
+    for gap, alert in [(30 * 60_000, False), (30 * 60_000 + 1, True)]:
+        m, b, d, msgs = restart_setup()
+        restart_run(m, b, d, msgs)
+        m.t += gap
+        restart_run(m, b, d, msgs)
+        assert any("空いて" in x for x in msgs) == alert, (gap, msgs)
+    # 様子見の期限の1ミリ秒前は建てない、期限ちょうどからは建てる（起動し直しても同じ）
+    m, b, d, msgs = restart_setup()
+    restart_run(m, b, d, msgs)
+    m.t += HOUR
+    restart_run(m, b, d, msgs)
+    until = disk_state(d)["cool_until"]
+    m.t = until - 1
+    assert open_ok(restart_run(m, b, d, msgs), intent="1") is None
+    m.t = until
+    assert open_ok(restart_run(m, b, d, msgs), intent="2")
+
+
+@case
+def 生存確認の修正で停止は解除されない():
+    m, b, d, msgs = restart_setup()
+    g = restart_run(m, b, d, msgs)
+    g.halt(HALT_NEW, "社長が止めた")
+    for _ in range(4):
+        m.t += 5 * 60_000
+        g = restart_run(m, b, d, msgs)
+    m.t += 2 * HOUR                            # 間が空いた後も
+    g = restart_run(m, b, d, msgs)
+    m.t += 11 * 60_000
+    g = restart_run(m, b, d, msgs)
+    assert g.kill_mode() == HALT_NEW and disk_state(d)["halts"][0]["reason"] == "社長が止めた"
+    assert open_ok(g, intent="1") is None
+
+
+@case
+def つなぎっぱなしで数秒おきでも書きすぎない():
+    m, b, g, _ = setup()
+    g.audit()
+    writes = []
+    real = g._save
+    g._save = lambda: (writes.append(m.t), real())
+    for _ in range(120):                       # 5秒おきに10分
+        m.t += 5_000
+        g.audit()
+    assert 1 <= len(writes) <= 3, len(writes)
+
+
 @case
 def 見張り役は止まったボットに気づける():
     from safety import heartbeat_status
