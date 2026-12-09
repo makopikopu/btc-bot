@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-10T06:40+09:00",
+ "updated": "2026-12-10T08:21+09:00",
  "reactions": {
   "bea:GDP:20261125T1330": {
    "price_before30": 58720.0,
@@ -23,7 +23,11 @@
    "event": "GDP",
    "attempts": 1,
    "last_try": "2026-12-10T06:40+09:00",
-   "last_error": null
+   "last_error": null,
+   "base_price": 58828.0,
+   "base_candle_t": 1795613400000,
+   "base_desc": "発表の時刻を含む5分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+   "price_source": "HyperLiquid BTC perp candleSnapshot"
   },
   "bea:PCE（個人消費支出・物価）:20261125T1330": {
    "price_before30": 58720.0,
@@ -47,7 +51,11 @@
    "event": "PCE（個人消費支出・物価）",
    "attempts": 1,
    "last_try": "2026-12-10T06:40+09:00",
-   "last_error": null
+   "last_error": null,
+   "base_price": 58828.0,
+   "base_candle_t": 1795613400000,
+   "base_desc": "発表の時刻を含む5分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+   "price_source": "HyperLiquid BTC perp candleSnapshot"
   },
   "bea:GDP:20261202T1330": {
    "price_before30": 60003.0,
@@ -71,7 +79,11 @@
    "event": "GDP",
    "attempts": 1,
    "last_try": "2026-12-10T06:40+09:00",
-   "last_error": null
+   "last_error": null,
+   "base_price": 59897.0,
+   "base_candle_t": 1796218200000,
+   "base_desc": "発表の時刻を含む5分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+   "price_source": "HyperLiquid BTC perp candleSnapshot"
   },
   "fomc:FOMC 政策金利・声明（経済見通しあり）:20261209T1900": {
    "price_before30": 50762.0,
@@ -95,7 +107,11 @@
    "event": "FOMC 政策金利・声明（経済見通しあり）",
    "attempts": 1,
    "last_try": "2026-12-10T06:40+09:00",
-   "last_error": null
+   "last_error": null,
+   "base_price": 50896.0,
+   "base_candle_t": 1796842800000,
+   "base_desc": "発表の時刻を含む1分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+   "price_source": "HyperLiquid BTC perp candleSnapshot"
   },
   "fomc:FOMC 議長の会見:20261209T1930": {
    "price_before30": 50896.0,
@@ -119,7 +135,11 @@
    "event": "FOMC 議長の会見",
    "attempts": 1,
    "last_try": "2026-12-10T06:40+09:00",
-   "last_error": null
+   "last_error": null,
+   "base_price": 49504.0,
+   "base_candle_t": 1796844600000,
+   "base_desc": "発表の時刻を含む1分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+   "price_source": "HyperLiquid BTC perp candleSnapshot"
   }
  }
 }
