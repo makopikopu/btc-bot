@@ -17,10 +17,18 @@
   4. 予定表   毎朝の要約メールに載せる、今日・明日の重要な発表の一覧を作る
 
 予想と結果の数字は、ここでは扱わない（本社ページの情報部が、出典つきで調べて載せる）。
+米労働統計局は自動の読み込みを断る（403）ので、CPI・雇用統計・PPI・JOLTS の予定は、
+情報部が公式の発表予定を検索して出典つきで記録する（下の「情報部の道具」。econ.json は本社ページの元データ）。
 
-使い方
+使い方（GitHub）
   python econ/econ.py update   --data 置き場 [--botlog ボットの監査記録]
-  python econ/econ.py upcoming --data 置き場        今日・明日の一覧（メール用）
+  python econ/econ.py upcoming --data 置き場        今日・明日の一覧（メール用。取得失敗も書く）
+使い方（情報部の巡回）
+  python econ.py pull    --data 置き場                         econ-data ブランチの記録を取ってくる
+  python econ.py merge   --data 置き場 --old 前のecon.json --out econ.json
+  python econ.py add-bls --file econ.json --name CPI|雇用統計|PPI|JOLTS --date YYYY-MM-DD --src-name 名前 --src-url URL
+  python econ.py check   --before merge直後のecon.json --after 書き足したecon.json
+  python econ.py react   --file econ.json                     検索で記録した発表の値動き（失敗は次の巡回でやり直す）
 """
 import json
 import os
@@ -40,7 +48,8 @@ WD = "月火水木金土日"
 
 KEEP_PAST_DAYS = 45
 KEEP_AHEAD_DAYS = 60
-REACT_DAYS = 3           # HyperLiquid の1分足は数日分しか取れないので、それまでに計算する
+REACT_DAYS = 3           # HyperLiquid の1分足は数日分（約5000本）しか取れない。それより古い発表は5分足で計算する
+RETRY_DAYS = 17          # 値動きが取れなかった発表は、この日数まで毎回やり直す（5分足は約17日分）
 NEAR_TRADE_MIN = 120     # 発表の前後この分の取引を拾う
 STEPS = (5, 15, 30, 60, 120)
 
@@ -52,7 +61,7 @@ def http_get(url, timeout=30):
         return r.read().decode("utf-8", "replace")
 
 
-def hl_candles(start_ms, end_ms, coin="BTC", interval="1m"):
+def hl_candles(start_ms, end_ms, interval="1m", coin="BTC"):
     body = json.dumps({"type": "candleSnapshot", "req": {"coin": coin, "interval": interval,
                                                          "startTime": start_ms, "endTime": end_ms}}).encode()
     req = urllib.request.Request(HL_INFO, data=body, headers={"Content-Type": "application/json", "User-Agent": UA})
@@ -271,28 +280,50 @@ def collect(old_events, now, fetch=http_get):
     for got in fresh.values():
         for e in got:
             events[e["id"]] = e
+    mark_moves(old_events, events, now)
     lo_ms, hi_ms = int(lo.timestamp() * 1000), int(hi.timestamp() * 1000)
     keep = sorted((e for e in events.values() if lo_ms <= e["at_ms"] <= hi_ms), key=lambda e: (e["at_ms"], e["name"]))
     return keep, status
 
 
+def mark_moves(old_events, events, now):
+    """発表の日時が変わったら、新しい予定に前の日時（moved_from）を付ける。前に付いた印は残す"""
+    old_by_id = {e["id"]: e for e in old_events}
+    now_ms = int(now.timestamp() * 1000)
+    gone = [e for e in old_events if e["id"] not in events and e["at_ms"] > now_ms - 86_400_000]
+    for e in events.values():
+        if e["id"] in old_by_id:
+            if old_by_id[e["id"]].get("moved_from") and not e.get("moved_from"):
+                e["moved_from"] = old_by_id[e["id"]]["moved_from"]
+            continue
+        if not old_events:
+            continue
+        cand = [g for g in gone if g["source"] == e["source"] and g["name"] == e["name"]
+                and abs(g["at_ms"] - e["at_ms"]) < 45 * 86_400_000]
+        if cand:
+            g = min(cand, key=lambda g: abs(g["at_ms"] - e["at_ms"]))
+            e["moved_from"] = g["at"]
+            gone.remove(g)
+
+
 # ================= 2. 値動き =================
-def reaction(candles, at_ms):
-    """1分足（時刻の古い順）から、発表の前後の値動きを計算する。足りなければ None"""
+def reaction(candles, at_ms, step_min=1):
+    """足（時刻の古い順。1分足か5分足）から、発表の前後の値動きを計算する。足りなければ None"""
     by_t = {c["t"]: c for c in candles}
-    m = 60_000
-    t0 = at_ms - at_ms % m
+    m, step = 60_000, step_min * 60_000
+    t0 = at_ms - at_ms % step
     pre, start = by_t.get(t0 - 30 * m), by_t.get(t0)
     if not pre or not start:
         return None
     p_pre, p0 = pre["o"], start["o"]
-    out = {"price_before30": p_pre, "price_at": p0, "pre30_pct": round((p0 / p_pre - 1) * 100, 3)}
+    out = {"price_before30": p_pre, "price_at": p0, "pre30_pct": round((p0 / p_pre - 1) * 100, 3),
+           "interval": f"{step_min}m"}
     for k in STEPS:
-        c = by_t.get(t0 + (k - 1) * m)
+        c = by_t.get(t0 + k * m - step)
         out[f"after{k}_pct"] = round((c["c"] / p0 - 1) * 100, 3) if c else None
     win = [c for c in candles if t0 - 30 * m <= c["t"] < t0 + 120 * m]
     post = [c for c in candles if t0 <= c["t"] < t0 + 120 * m]
-    need = 150
+    need = 150 // step_min
     out["candles"] = len(win)
     out["complete"] = len(win) >= need * 0.95 and all(out[f"after{k}_pct"] is not None for k in STEPS)
     if post:
@@ -304,30 +335,40 @@ def reaction(candles, at_ms):
 
 
 def update_reactions(events, reactions, now_ms, candles_fn=hl_candles):
-    """重要度「高」の発表で、2時間たったものの値動きを計算する（同じ時刻の発表はまとめて1回）"""
+    """重要度「高」の発表で、2時間たったものの値動きを計算する（同じ時刻の発表はまとめて1回）。
+    取れなかったとき・途中までのときは、失敗の印を残して次の回にやり直す（RETRY_DAYS まで。3日を過ぎたら5分足）"""
     errors = []
-    done_at = {r["at_ms"] for r in reactions.values() if r.get("complete")}
     for e in events:
         if e["importance"] != "高" or e.get("time_approx"):
             continue
-        at = e["at_ms"]
-        if e["id"] in reactions and reactions[e["id"]].get("complete"):
+        at, rid = e["at_ms"], e["id"]
+        cur = reactions.get(rid) or {}
+        if cur.get("complete") or cur.get("gave_up"):
             continue
-        if not (at + 125 * 60_000 <= now_ms <= at + REACT_DAYS * 86_400_000):
+        if now_ms < at + 125 * 60_000:
             continue
-        same = next((r for r in reactions.values() if r["at_ms"] == at and r.get("complete")), None)
-        if at in done_at and same:
-            reactions[e["id"]] = dict(same, event=e["name"])
+        if now_ms > at + RETRY_DAYS * 86_400_000:
+            if cur:
+                reactions[rid] = dict(cur, gave_up=True)
             continue
+        same = next((r for r in reactions.values() if r.get("at_ms") == at and r.get("complete")), None)
+        if same:
+            reactions[rid] = dict(same, event=e["name"])
+            continue
+        step = 1 if now_ms <= at + REACT_DAYS * 86_400_000 else 5
+        base = {"at_ms": at, "at": e["at"], "event": e["name"], "attempts": cur.get("attempts", 0) + 1,
+                "last_try": datetime.fromtimestamp(now_ms / 1000, JST).isoformat(timespec="minutes")}
         try:
-            r = reaction(candles_fn(at - 32 * 60_000, at + 122 * 60_000), at)
+            r = reaction(candles_fn(at - 35 * 60_000, at + 125 * 60_000, f"{step}m"), at, step)
         except Exception as ex:
-            errors.append(f"{e['name']}: {type(ex).__name__}: {ex}"[:200])
+            msg = f"{type(ex).__name__}: {ex}"[:200]
+            errors.append(f"{e['name']}: {msg}")
+            reactions[rid] = dict(cur, **base, complete=False, last_error=msg)
             continue
         if r:
-            reactions[e["id"]] = dict(r, at_ms=at, at=e["at"], event=e["name"])
-            if r["complete"]:
-                done_at.add(at)
+            reactions[rid] = dict(r, **base, last_error=None if r["complete"] else "足が足りない（次の回にやり直す）")
+        else:
+            reactions[rid] = dict(cur, **base, complete=False, last_error="発表の時刻の足が無い（次の回にやり直す）")
     return errors
 
 
@@ -360,6 +401,20 @@ def near_trades(events, botlog_lines):
 
 
 # ================= 4. 予定表 =================
+SOURCE_LABEL = {"fomc": "FRB（FOMC）", "bls": "米労働統計局（CPI・雇用統計・PPI・JOLTS）",
+                "bea": "米経済分析局（GDP・PCE）", "boj": "日本銀行（金融政策決定会合）"}
+
+
+def failure_lines(status):
+    """取れなかった発表元。予定が無いと思われないように、はっきり書く"""
+    out = []
+    for k, v in (status or {}).items():
+        if isinstance(v, dict) and v.get("ok") is False:
+            extra = "本社ページの経済指標の窓で、情報部が公式の予定を検索して出典つきで載せます" if k == "bls" else "前に読めた予定のまま表示しています"
+            out.append(f"- 取得失敗：{SOURCE_LABEL.get(k, k)} の予定を読めませんでした。予定が無いという意味ではありません（{extra}）")
+    return out
+
+
 def upcoming_lines(events, now):
     """今日・明日（日本時間）の重要な発表を1行ずつ"""
     today = now.astimezone(JST).date()
@@ -370,8 +425,176 @@ def upcoming_lines(events, now):
             continue
         when = "今日" if j.date() == today else "明日"
         hm = "昼ごろ" if e.get("time_approx") else f"{j:%H:%M}"
-        rows.append(f"- {when} {j:%m/%d}（{WD[j.weekday()]}）{hm} {e['country']} {e['name']}（{e['importance']}）")
+        moved = ""
+        if e.get("moved_from"):
+            mj = datetime.fromisoformat(e["moved_from"]).astimezone(JST)
+            moved = f"【日時変更：前は {mj:%m/%d %H:%M}】"
+        rows.append(f"- {when} {j:%m/%d}（{WD[j.weekday()]}）{hm} {e['country']} {e['name']}（{e['importance']}）{moved}")
     return rows
+
+
+# ================= 情報部の道具（本社ページの econ.json） =================
+RAW = "https://raw.githubusercontent.com/makopikopu/btc-bot/econ-data/"
+DATA_FILES = ("events.json", "reactions.json", "trades_near_events.json", "status.json")
+BLS_NAMES = {   # 検索で記録してよい米労働統計局の発表と、決まった時刻（米東部）
+    "CPI": ("CPI（消費者物価指数）", "高", 8, 30),
+    "雇用統計": ("雇用統計", "高", 8, 30),
+    "PPI": ("PPI（生産者物価指数）", "中", 8, 30),
+    "JOLTS": ("JOLTS（求人件数）", "中", 10, 0),
+}
+SEARCH_SRC = "search_bls"
+FILLABLE = ("prev", "forecast", "actual", "unit", "sources", "note")
+FIXED = ("at", "at_ms", "name", "importance", "source", "country", "time_approx", "moved_from", "reaction", "trades")
+
+
+def pull(data_dir, fetch=http_get):
+    os.makedirs(data_dir, exist_ok=True)
+    for n in DATA_FILES:
+        text = fetch(RAW + n)
+        json.loads(text)
+        with open(os.path.join(data_dir, n), "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def merge(data_dir, old, now):
+    """GitHub の記録と、前の econ.json（予想・結果・検索で記録した予定）を合わせる"""
+    p = lambda n: os.path.join(data_dir, n)
+    ev = load(p("events.json"), {})
+    rx = load(p("reactions.json"), {}).get("reactions", {})
+    tr = load(p("trades_near_events.json"), {}).get("items", [])
+    st = load(p("status.json"), {}).get("sources", {})
+    old_events = (old or {}).get("events", [])
+    old_by_id = {e["id"]: e for e in old_events}
+    old_by_key = {(e.get("source"), e["name"], e["at"]): e for e in old_events}
+    lo = int((now - timedelta(days=14)).timestamp() * 1000)
+    hi = int((now + timedelta(days=KEEP_AHEAD_DAYS)).timestamp() * 1000)
+    tmap = {it["event_id"]: [f'{r["msg"][:40]}（発表の{r["min_from_event"]:+d}分）' for r in it["records"]] for it in tr}
+    out = []
+    for e in ev.get("events", []):
+        if not lo <= e["at_ms"] <= hi:
+            continue
+        o = old_by_id.get(e["id"]) or (old_by_key.get((e["source"], e["name"], e["moved_from"])) if e.get("moved_from") else None) or {}
+        x = dict(e)
+        for k in FILLABLE + ("forecast_at",):
+            if o.get(k) is not None:
+                x[k] = o[k]
+        if e["id"] in rx:
+            x["reaction"] = {k: v for k, v in rx[e["id"]].items() if k not in ("event", "at", "at_ms")}
+        if e["id"] in tmap:
+            x["trades"] = tmap[e["id"]]
+        out.append(x)
+    for e in old_events:     # 検索で記録した予定（GitHub には無い）はそのまま引き継ぐ
+        if e.get("source") == SEARCH_SRC and e["at_ms"] >= lo:
+            out.append(e)
+    out.sort(key=lambda e: (e["at_ms"], e["name"]))
+    status = dict(st)
+    if status.get("bls", {}).get("ok") is False:
+        n = sum(1 for e in out if e.get("source") == SEARCH_SRC and e["at_ms"] >= int(now.timestamp() * 1000))
+        status["bls"] = dict(status["bls"], fallback="情報部の検索（公式の発表予定、出典つき）", fallback_upcoming=n)
+    return {"updated": now.astimezone(JST).isoformat(timespec="minutes"), "schedule_updated": ev.get("updated"),
+            "status": status, "events": out}
+
+
+def add_bls(doc, key, day, src_name, src_url, now, time_hm=None):
+    """検索で確かめた米労働統計局の発表を1件記録する。同じ指標で日時が違う予定があれば、日時変更として置き換える"""
+    if key not in BLS_NAMES:
+        raise ValueError(f"記録できるのは {', '.join(BLS_NAMES)} だけ")
+    if not re.match(r"^https://([a-z0-9-]+\.)*bls\.gov/", src_url or ""):
+        raise ValueError("出典は米労働統計局（bls.gov）の公式のページにする")
+    name, imp, hh, mm = BLS_NAMES[key]
+    if time_hm:
+        hh, mm = map(int, time_hm.split(":"))
+    y, mo, d = map(int, day.split("-"))
+    at = datetime(y, mo, d, hh, mm, tzinfo=ET)
+    e = ev(at, name, imp, SEARCH_SRC)
+    e["sources_schedule"] = [{"name": src_name, "url": src_url}]
+    e["recorded_at"] = now.astimezone(JST).isoformat(timespec="minutes")
+    evs = doc.setdefault("events", [])
+    same = next((x for x in evs if x["id"] == e["id"]), None)
+    if same:
+        same["sources_schedule"] = e["sources_schedule"]
+        return "同じ予定がもうあります（出典だけ更新）"
+    now_ms = int(now.timestamp() * 1000)
+    near = [x for x in evs if x.get("source") == SEARCH_SRC and x["name"] == name and x["at_ms"] > now_ms
+            and abs(x["at_ms"] - e["at_ms"]) < 20 * 86_400_000]
+    msg = "記録しました"
+    if near:
+        g = min(near, key=lambda x: abs(x["at_ms"] - e["at_ms"]))
+        evs.remove(g)
+        e["moved_from"] = g["at"]
+        for k in FILLABLE + ("forecast_at",):
+            if g.get(k) is not None and k != "sources":
+                e[k] = g[k]
+        msg = f"日時変更として置き換えました（前は {g['at']}）"
+    evs.append(e)
+    evs.sort(key=lambda x: (x["at_ms"], x["name"]))
+    return msg
+
+
+def check(before, after, now):
+    """情報部が書き足した econ.json を確かめる。(直したもの, 問題の一覧)
+    - GitHub が作った予定・値動き・取引は変えない。予定を消さない
+    - 予想は発表の前にだけ書ける。一度書いた予想は変えない（発表後に上書きしない）
+    - 結果は発表の後にだけ書ける。数字は文字列。出典は https のURL"""
+    probs = []
+    now_ms = int(now.timestamp() * 1000)
+    b_by = {e["id"]: e for e in before.get("events", [])}
+    a_by = {e["id"]: e for e in after.get("events", [])}
+    moved = {(e["name"], e.get("moved_from")) for e in a_by.values() if e.get("source") == SEARCH_SRC}
+    for i, b in b_by.items():
+        if i not in a_by and not (b.get("source") == SEARCH_SRC and (b["name"], b["at"]) in moved):
+            probs.append(f"{i}: 予定が消えている")
+    for i, a in a_by.items():
+        b = b_by.get(i)
+        if b is None:
+            if a.get("source") != SEARCH_SRC:
+                probs.append(f"{i}: GitHub の記録に無い予定は、add-bls でだけ足せる")
+                continue
+            names = {v[0] for v in BLS_NAMES.values()}
+            sched = a.get("sources_schedule") or []
+            if a["name"] not in names or not any(re.match(r"^https://([a-z0-9-]+\.)*bls\.gov/", str(x.get("url", ""))) for x in sched):
+                probs.append(f"{i}: 検索で足す予定は add-bls で、米労働統計局の公式ページを出典にする")
+            b = {k: v for k, v in a.items() if k not in FILLABLE + ("forecast_at",)}
+            if a.get("moved_from"):    # 日時変更で引き継いだ予想は、前の予定の値として扱う
+                prev = next((x for x in b_by.values() if x["name"] == a["name"] and x["at"] == a["moved_from"]), None)
+                if prev:
+                    b.update({k: prev.get(k) for k in FILLABLE + ("forecast_at",)})
+        for k in FIXED:
+            if k in ("reaction",) and a.get("source") == SEARCH_SRC:
+                continue
+            if a.get(k) != b.get(k):
+                probs.append(f"{i}: {k} は変えられない")
+        extra = set(a) - set(b) - set(FILLABLE) - {"forecast_at", "sources_schedule", "recorded_at", "reaction"}
+        if extra:
+            probs.append(f"{i}: 知らない項目 {sorted(extra)}")
+        for k in ("prev", "forecast", "actual", "unit", "note"):
+            v = a.get(k)
+            if v is not None and not isinstance(v, str):
+                probs.append(f"{i}: {k} は文字列にする")
+        if b.get("forecast") is not None and a.get("forecast") != b.get("forecast"):
+            probs.append(f"{i}: 予想は一度書いたら変えない（発表前の値を残す）")
+        if b.get("forecast") is None and a.get("forecast") is not None:
+            if now_ms >= a["at_ms"]:
+                probs.append(f"{i}: 発表の後に予想を書いている（発表前の値だけを残す。分からなければ空のまま）")
+            else:
+                a["forecast_at"] = now.astimezone(JST).isoformat(timespec="minutes")
+        if b.get("actual") is None and a.get("actual") is not None and now_ms < a["at_ms"]:
+            probs.append(f"{i}: 発表の前に結果を書いている")
+        for s in a.get("sources") or []:
+            if not (isinstance(s, dict) and str(s.get("url", "")).startswith("https://") and s.get("name")):
+                probs.append(f"{i}: 出典は名前と https のURL")
+    return after, probs
+
+
+def react_file(doc, now, candles_fn=hl_candles):
+    """検索で記録した発表の値動きを計算する（GitHub の記録に無いので、ここで）。失敗は印を残して次の巡回でやり直す"""
+    evs = [e for e in doc.get("events", []) if e.get("source") == SEARCH_SRC]
+    reactions = {e["id"]: dict(e["reaction"], at_ms=e["at_ms"]) for e in evs if e.get("reaction")}
+    errs = update_reactions(evs, reactions, int(now.timestamp() * 1000), candles_fn)
+    for e in evs:
+        if e["id"] in reactions:
+            e["reaction"] = {k: v for k, v in reactions[e["id"]].items() if k not in ("event", "at", "at_ms")}
+    return errs
 
 
 # ================= まとめ =================
@@ -423,9 +646,40 @@ def main():
         for e in status.get("reactions_errors") or []:
             print(f"::warning::値動きを計算できませんでした: {e}")
     elif cmd == "upcoming":
-        events = load(os.path.join(data, "events.json"), {}).get("events", [])
-        rows = upcoming_lines(events, datetime.now(UTC))
-        print("\n".join(rows) if rows else "- 今日・明日の重要な発表はありません")
+        ev_doc = load(os.path.join(data, "events.json"), None)
+        st = load(os.path.join(data, "status.json"), {}).get("sources", {})
+        if ev_doc is None:
+            print("- 取得失敗：経済指標の予定を読めませんでした。予定が無いという意味ではありません")
+            return
+        rows = upcoming_lines(ev_doc.get("events", []), datetime.now(UTC))
+        fails = failure_lines(st)
+        print("\n".join(rows + fails) if rows or fails else "- 今日・明日の重要な発表はありません")
+    elif cmd == "pull":
+        pull(data)
+        print("econ-data の記録を取ってきました")
+    elif cmd == "merge":
+        doc = merge(data, load(opt["--old"], {}) if opt.get("--old") else {}, datetime.now(UTC))
+        save(opt.get("--out", "econ.json"), doc)
+        print(f"予定 {len(doc['events'])} 件")
+    elif cmd == "add-bls":
+        f = opt["--file"]
+        doc = load(f, {"events": []})
+        print(add_bls(doc, opt["--name"], opt["--date"], opt["--src-name"], opt["--src-url"], datetime.now(UTC), opt.get("--time")))
+        save(f, doc)
+    elif cmd == "check":
+        doc, probs = check(load(opt["--before"], {}), load(opt["--after"], {}), datetime.now(UTC))
+        if probs:
+            print("問題があります。直すか、その発表の書き足しをやめてください:")
+            print("\n".join("- " + x for x in probs))
+            raise SystemExit(1)
+        save(opt["--after"], doc)
+        print("問題なし")
+    elif cmd == "react":
+        f = opt["--file"]
+        doc = load(f, {"events": []})
+        errs = react_file(doc, datetime.now(UTC))
+        save(f, doc)
+        print("値動き: " + ("; ".join(errs) if errs else "問題なし（取れなかったものは次の巡回でやり直す）"))
     else:
         print(__doc__)
         raise SystemExit(2)

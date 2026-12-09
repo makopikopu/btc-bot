@@ -23,8 +23,9 @@ SUMMARY=$(SAFETY_STATE_DIR=state python safety.py summary)
 ECON=$( (git fetch -q --depth=1 origin econ-data:refs/remotes/origin/econ-data \
          && mkdir -p "${RUNNER_TEMP:-/tmp}/econ" \
          && git show origin/econ-data:events.json > "${RUNNER_TEMP:-/tmp}/econ/events.json" \
+         && { git show origin/econ-data:status.json > "${RUNNER_TEMP:-/tmp}/econ/status.json" || true; } \
          && python econ/econ.py upcoming --data "${RUNNER_TEMP:-/tmp}/econ") 2>/dev/null \
-       || echo "- 経済指標の予定を読めませんでした（ボットには影響ありません）")
+       || echo "- 取得失敗：経済指標の予定を読めませんでした。予定が無いという意味ではありません（ボットには影響ありません）")
 SUMMARY=$(printf '%s\n\n### 今日・明日の重要な経済指標（日本時間。表示だけで、売買は変えません）\n%s\n' "$SUMMARY" "$ECON")
 printf '%s\n' "$SUMMARY" > backup/SUMMARY.md
 

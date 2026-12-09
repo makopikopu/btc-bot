@@ -138,7 +138,7 @@ ev_list = [dict(econ.ev(datetime(2026, 12, 10, 8, 30, tzinfo=econ.ET), "CPI（�
 calls = []
 
 
-def fake_candles(a, b):
+def fake_candles(a, b, iv="1m"):
     calls.append((a, b))
     return cs
 
@@ -150,7 +150,7 @@ econ.update_reactions(ev_list, reacts, at + 130 * 60_000, fake_candles)
 check(len(reacts) == 1 and len(calls) == 1, f"重要度「高」だけ: {list(reacts)}")
 econ.update_reactions(ev_list, reacts, at + 140 * 60_000, fake_candles)
 check(len(calls) == 1, "計算済みはもう取りに行かない")
-errs = econ.update_reactions([dict(ev_list[0], id="x")], {}, at + 130 * 60_000, lambda a, b: (_ for _ in ()).throw(OSError("落ちた")))
+errs = econ.update_reactions([dict(ev_list[0], id="x")], {}, at + 130 * 60_000, lambda a, b, iv="1m": (_ for _ in ()).throw(OSError("落ちた")))
 check(errs and "落ちた" in errs[0], "価格が取れなくても止まらず、記録だけ")
 
 # --- 取引の照らし合わせ
@@ -176,6 +176,106 @@ with tempfile.TemporaryDirectory() as d:
         check(os.path.exists(os.path.join(d, "out", n)), n)
     st = json.load(open(os.path.join(d, "out", "status.json"), encoding="utf-8"))
     check(st["sources"]["bea"]["ok"] is False, "失敗は status に残る")
+
+# --- 値動きのやり直し（失敗の印、3日を過ぎたら5分足、17日であきらめる）
+cs5 = []
+for k in range(-35, 125, 5):
+    t = at + k * 60_000
+    pp = 100.0 if k < 0 else 100.0 + k * 0.1
+    cs5.append({"t": t, "o": pp, "h": pp + 0.5, "l": pp - 0.5, "c": pp + 0.5})
+r5 = econ.reaction(cs5, at, 5)
+check(r5 and r5["complete"] and r5["interval"] == "5m" and abs(r5["after5_pct"] - 0.5) < 1e-9, f"5分足: {r5}")
+rr = {}
+cpi = [dict(ev_list[0], id="cpi")]
+econ.update_reactions(cpi, rr, at + 130 * 60_000, lambda a, b, iv="1m": (_ for _ in ()).throw(OSError("つながらない")))
+check(rr["cpi"]["complete"] is False and rr["cpi"]["attempts"] == 1 and "つながらない" in rr["cpi"]["last_error"], f"失敗の印: {rr}")
+econ.update_reactions(cpi, rr, at + 190 * 60_000, lambda a, b, iv="1m": [])
+check(rr["cpi"]["attempts"] == 2 and rr["cpi"]["complete"] is False, "足が無くても印を残す")
+ivs = []
+econ.update_reactions(cpi, rr, at + 5 * 86_400_000, lambda a, b, iv="1m": ivs.append(iv) or cs5)
+check(ivs == ["5m"] and rr["cpi"]["complete"] and rr["cpi"]["attempts"] == 3, f"3日を過ぎたら5分足でやり直す: {ivs} {rr['cpi']}")
+rr2 = {"cpi": {"at_ms": at, "complete": False, "attempts": 9}}
+econ.update_reactions(cpi, rr2, at + 18 * 86_400_000, lambda a, b, iv="1m": cs)
+check(rr2["cpi"].get("gave_up") and not rr2["cpi"]["complete"], "17日を過ぎたらあきらめた印")
+
+# --- 日時の変更
+o1 = econ.ev(datetime(2026, 12, 16, 14, 0, tzinfo=econ.ET), "FOMC 政策金利・声明", "高", "fomc")
+n1 = econ.ev(datetime(2026, 12, 17, 14, 0, tzinfo=econ.ET), "FOMC 政策金利・声明", "高", "fomc")
+evd = {n1["id"]: dict(n1)}
+econ.mark_moves([o1], evd, now)
+check(evd[n1["id"]]["moved_from"] == o1["at"], f"日時変更の印: {evd}")
+evd2 = {n1["id"]: dict(n1)}
+econ.mark_moves([evd[n1["id"]]], evd2, now)
+check(evd2[n1["id"]].get("moved_from") == o1["at"], "日時変更の印は次の回も残す")
+rows = econ.upcoming_lines([evd[n1["id"]]], datetime(2026, 12, 17, 3, 0, tzinfo=UTC))
+check("日時変更：前は 12/17 04:00" in rows[0], f"メールにも日時変更: {rows}")
+
+# --- 取得失敗の表示
+fl = econ.failure_lines({"bls": {"ok": False}, "fomc": {"ok": True}, "reactions_errors": []})
+check(len(fl) == 1 and "取得失敗" in fl[0] and "予定が無いという意味ではありません" in fl[0], f"取得失敗: {fl}")
+with tempfile.TemporaryDirectory() as d:
+    import subprocess
+    out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "econ.py"), "upcoming", "--data", d],
+                         capture_output=True, text=True).stdout
+    check("取得失敗" in out, f"予定のファイルが無いときも取得失敗と書く: {out}")
+
+# --- 情報部の道具：add-bls・merge・check・react
+now2 = datetime(2026, 12, 8, 0, 0, tzinfo=UTC)
+doc = {"events": []}
+try:
+    econ.add_bls(doc, "CPI", "2026-12-10", "x", "https://example.com/", now2)
+    check(False, "bls.gov 以外の出典は断る")
+except ValueError:
+    check(True, "bls.gov 以外の出典は断る")
+msg = econ.add_bls(doc, "CPI", "2026-12-10", "BLS Release Schedule", "https://www.bls.gov/schedule/2026/12_sched.htm", now2)
+e0 = doc["events"][0]
+check(jst(e0).strftime("%m/%d %H:%M") == "12/10 22:30" and e0["source"] == "search_bls" and e0["importance"] == "高", f"CPI は 8:30（米東部）: {e0}")
+econ.add_bls(doc, "JOLTS", "2026-12-08", "BLS", "https://www.bls.gov/schedule/", now2)
+check(jst(doc["events"][0]).strftime("%H:%M") == "00:00" and doc["events"][0]["importance"] == "中", "JOLTS は 10:00（米東部）")
+before = json.loads(json.dumps(doc))
+doc["events"][1]["forecast"] = "2.9"
+fixed, probs = econ.check(before, json.loads(json.dumps(doc)), now2)
+check(not probs and fixed["events"][1]["forecast_at"].startswith("2026-12-08"), f"発表前の予想は書ける: {probs}")
+b2 = json.loads(json.dumps(fixed))
+a2 = json.loads(json.dumps(fixed)); a2["events"][1]["forecast"] = "3.0"
+check(any("変えない" in x for x in econ.check(b2, a2, now2)[1]), "一度書いた予想は変えない")
+a3 = json.loads(json.dumps(before)); a3["events"][1]["forecast"] = "2.9"
+check(any("発表の後に予想" in x for x in econ.check(before, a3, datetime(2026, 12, 11, tzinfo=UTC))[1]), "発表後に予想は書けない")
+a4 = json.loads(json.dumps(b2)); a4["events"][1]["actual"] = "2.8"
+check(any("発表の前に結果" in x for x in econ.check(b2, a4, now2)[1]), "発表前に結果は書けない")
+a4b = json.loads(json.dumps(b2)); a4b["events"][1]["actual"] = "2.8"; a4b["events"][1]["sources"] = [{"name": "記事", "url": "https://news.example/a"}]
+check(not econ.check(b2, a4b, datetime(2026, 12, 11, tzinfo=UTC))[1], "発表後の結果は書ける")
+a5 = json.loads(json.dumps(b2)); a5["events"].append(dict(e0, id="search_bls:手で:1", name="CPI（消費者物価指数）", sources_schedule=[{"name": "x", "url": "https://example.com"}]))
+check(any("add-bls" in x for x in econ.check(b2, a5, now2)[1]), "出典の無い手書きの予定は断る")
+gh = econ.ev(datetime(2026, 12, 10, 14, 0, tzinfo=econ.ET), "FOMC 政策金利・声明", "高", "fomc")
+a6b = {"events": [dict(gh)]}; a6 = {"events": [dict(gh, at="2026-12-12T04:00+09:00")]}
+check(any("変えられない" in x for x in econ.check(a6b, a6, now2)[1]), "GitHub の予定の日時は変えられない")
+check(any("消えている" in x for x in econ.check(a6b, {"events": []}, now2)[1]), "予定を消せない")
+# 日時変更（検索）：予想は引き継ぎ、前の予定は置き換わる
+b7 = json.loads(json.dumps(fixed))
+m = econ.add_bls(b7, "CPI", "2026-12-11", "BLS", "https://www.bls.gov/schedule/", now2)
+cpis = [e for e in b7["events"] if e["name"].startswith("CPI")]
+check("日時変更" in m and len(cpis) == 1 and cpis[0]["forecast"] == "2.9" and cpis[0]["moved_from"] == fixed["events"][1]["at"], f"検索の日時変更: {m} {cpis}")
+check(not econ.check(fixed, b7, now2)[1], f"日時変更は check を通る: {econ.check(fixed, b7, now2)[1]}")
+# merge：予想と検索の予定を引き継ぐ
+with tempfile.TemporaryDirectory() as d:
+    econ.save(os.path.join(d, "events.json"), {"updated": "x", "events": [dict(n1, moved_from=o1["at"])]})
+    econ.save(os.path.join(d, "reactions.json"), {"reactions": {}})
+    econ.save(os.path.join(d, "trades_near_events.json"), {"items": []})
+    econ.save(os.path.join(d, "status.json"), {"sources": {"bls": {"ok": False, "error": "403"}, "fomc": {"ok": True}}})
+    old_doc = {"events": [dict(o1, forecast="据え置き", forecast_at="2026-12-07T09:00+09:00")] + b7["events"]}
+    mg = econ.merge(d, old_doc, now2)
+    f1 = next(e for e in mg["events"] if e["source"] == "fomc")
+    check(f1["forecast"] == "据え置き" and f1["moved_from"] == o1["at"], f"日時が変わっても予想を引き継ぐ: {f1}")
+    check(sum(e["source"] == "search_bls" for e in mg["events"]) == 2, "検索の予定を引き継ぐ")
+    check(mg["status"]["bls"]["fallback"].startswith("情報部の検索") and mg["status"]["bls"]["fallback_upcoming"] == 2, f"BLS は代用中: {mg['status']}")
+# react：検索の予定の値動き
+docr = {"events": [dict(econ.ev(datetime(2026, 12, 10, 8, 30, tzinfo=econ.ET), "CPI（消費者物価指数）", "高", "search_bls"))]}
+econ.react_file(docr, datetime.fromtimestamp((at + 130 * 60_000) / 1000, UTC), lambda a, b, iv="1m": cs)
+check(docr["events"][0]["reaction"]["complete"], f"検索の予定の値動き: {docr}")
+docf = {"events": [dict(docr["events"][0], reaction=None)]}
+econ.react_file(docf, datetime.fromtimestamp((at + 130 * 60_000) / 1000, UTC), lambda a, b, iv="1m": (_ for _ in ()).throw(OSError("x")))
+check(docf["events"][0]["reaction"]["complete"] is False and docf["events"][0]["reaction"]["attempts"] == 1, "失敗も残して次にやり直す")
 
 # --- ボットから独立していること
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "econ.py"), encoding="utf-8").read()
