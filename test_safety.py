@@ -1163,7 +1163,8 @@ def つなぎっぱなしで数秒おきでも書きすぎない():
     for _ in range(120):                       # 5秒おきに10分
         m.t += 5_000
         g.audit()
-    assert 1 <= len(writes) <= 3, len(writes)
+    assert 1 <= len(set(writes)) <= 3, writes   # 書く回数（同じ見回りの中で2回書くのは1回と数える）
+    assert len(writes) <= 6, writes
 
 
 @case
@@ -1701,6 +1702,17 @@ def HyperLiquidの入出金を記録から数える():
     except ValueError:
         pass
 
+
+
+@case
+def 最後に見た資金がファイルに残り要約に出る():
+    m, b, g, _ = started()
+    trade_loss(b, m, 12.5)
+    m.t += 5 * 60_000
+    g.audit()
+    g2 = SafetyGuard(b, Limits(), g.dir, notify=lambda x: None, now_ms=m.now_ms, require_state=True)
+    assert g2.st["last_seen"]["eq"] == 987.5 and abs(g2.st["last_seen"]["tp"] + 12.5) < 1e-9
+    assert "987.5" in g2.summary() and "-12.50" in g2.summary()
 
 if __name__ == "__main__":
     bad = 0

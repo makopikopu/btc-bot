@@ -718,7 +718,8 @@ class SafetyGuard:
         # ファイルの時刻が4分以上古ければ書く（つなぎっぱなしで数秒おきに動くときに書きすぎないため）。
         # 「最後に保存した時刻」ではなく「ファイルにある時刻」と比べる。GitHub では毎回起動し直し、
         # 見回りの前に設定の検査などで保存が起きるので、前者と比べると時刻が書かれないままになっていた
-        if gap or now - self._hb_on_disk >= HB_SAVE_MIN * 60_000:
+        hb_due = gap or now - self._hb_on_disk >= HB_SAVE_MIN * 60_000
+        if hb_due:
             self._save()
         try:
             eq = self.b.equity()
@@ -773,6 +774,8 @@ class SafetyGuard:
         lost, basis = self._period_loss(eq, tp)
         self.st["last_seen"] = {"eq": round(eq, 4), "tp": None if tp is None else round(tp, 4),
                                 "at": datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")}
+        if hb_due:   # 生存の記録を書くとき（4分おき）に、最後に見た資金も書いておく（毎日の要約に使う）
+            self._save()
         if lost >= self.st["start_equity"] * self.lim.max_drawdown - 1e-9:   # ちょうど20%でも止める
             if not self.st.get("period_dd_hit"):
                 self.st["period_dd_hit"] = True
