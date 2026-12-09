@@ -277,6 +277,54 @@ docf = {"events": [dict(docr["events"][0], reaction=None)]}
 econ.react_file(docf, datetime.fromtimestamp((at + 130 * 60_000) / 1000, UTC), lambda a, b, iv="1m": (_ for _ in ()).throw(OSError("x")))
 check(docf["events"][0]["reaction"]["complete"] is False and docf["events"][0]["reaction"]["attempts"] == 1, "失敗も残して次にやり直す")
 
+# --- 米労働統計局は読みに行かない（停止）
+asked = []
+def fake2(url):
+    asked.append(url)
+    return fake(url)
+evs2, st2 = econ.collect([], now, fake2)
+check(not any("bls.gov" in u for u in asked), f"米労働統計局には取りに行かない: {asked}")
+check(st2["bls"]["ok"] is False and st2["bls"]["stopped"], f"停止の印: {st2['bls']}")
+fl2 = econ.failure_lines(st2)
+stop = [x for x in fl2 if "米労働統計局" in x]
+check(len(stop) == 1 and "停止中" in stop[0] and "予定が無いという意味ではありません" in stop[0], f"停止の表示: {fl2}")
+
+# --- 値動きの足と基準価格
+check(rx["interval"] == "1m" and rx["base_price"] == 100.0 and rx["base_candle_t"] == at and "始値" in rx["base_desc"], f"足と基準価格: {rx}")
+check(r5["interval"] == "5m" and r5["base_price"] == 100.0, "5分足でも基準価格")
+
+# --- 予想の履歴
+docf = json.loads(json.dumps(fixed))       # CPI 12/10 22:30 の予想 2.9 が 12/8 に入っている
+cid = next(e["id"] for e in docf["events"] if e["name"].startswith("CPI"))
+b8 = json.loads(json.dumps(docf))
+t1 = datetime(2026, 12, 9, 0, 0, tzinfo=UTC)
+m1 = econ.forecast_update(docf, cid, "3.0", t1, "記事", "https://news.example/b")
+ce = next(e for e in docf["events"] if e["id"] == cid)
+check(ce["forecast"] == "2.9" and ce["forecast_history"][-1]["value"] == "3.0" and ce["forecast_history"][0]["value"] == "2.9", f"最初の予想は残り、最新は履歴に: {m1} {ce}")
+check("同じ" in econ.forecast_update(json.loads(json.dumps(docf)), cid, "3.0", t1), "同じ予想は足さない")
+check(not econ.check(b8, docf, t1)[1], f"履歴を足すのは check を通る: {econ.check(b8, docf, t1)[1]}")
+try:
+    econ.forecast_update(json.loads(json.dumps(docf)), cid, "3.1", datetime(2026, 12, 10, 14, 0, tzinfo=UTC))
+    check(False, "発表後の予想は断る")
+except ValueError:
+    check(True, "発表後の予想は断る")
+bad1 = json.loads(json.dumps(docf)); next(e for e in bad1["events"] if e["id"] == cid)["forecast_history"][0]["value"] = "2.5"
+check(any("足すだけ" in x for x in econ.check(docf, bad1, t1)[1]), "前の履歴は変えられない")
+bad2 = json.loads(json.dumps(docf)); next(e for e in bad2["events"] if e["id"] == cid)["forecast_history"].append({"value": "3.2", "at": "2026-12-10T23:00+09:00"})
+check(any("発表の後" in x for x in econ.check(docf, bad2, t1)[1]), "発表後の時刻の履歴は断る")
+bad3 = json.loads(json.dumps(docf)); next(e for e in bad3["events"] if e["id"] == cid)["forecast_history"].append({"value": "3.2", "at": "2026-12-01T09:00+09:00"})
+check(any("時刻が今と合わない" in x for x in econ.check(docf, bad3, t1)[1]), "時刻をさかのぼった履歴は断る")
+d0 = {"events": [dict(econ.ev(datetime(2026, 12, 12, 8, 30, tzinfo=econ.ET), "PPI（生産者物価指数）", "中", "search_bls"))]}
+econ.forecast_update(d0, d0["events"][0]["id"], "0.2", t1)
+check(d0["events"][0]["forecast"] == "0.2" and d0["events"][0]["forecast_at"] and len(d0["events"][0]["forecast_history"]) == 1, "最初の予想も道具で記録できる")
+hand_b = json.loads(json.dumps(b8)); hand_a = json.loads(json.dumps(b8))
+pe = next(e for e in hand_a["events"] if e["name"].startswith("JOLTS"))
+pe2 = next(e for e in hand_b["events"] if e["name"].startswith("JOLTS"))
+pe2["at_ms"] = pe["at_ms"] = int(datetime(2026, 12, 12, tzinfo=UTC).timestamp() * 1000)
+pe["forecast"] = "7.1"
+fx, pr = econ.check(hand_b, hand_a, t1)
+check(not pr and next(e for e in fx["events"] if e["name"].startswith("JOLTS"))["forecast_history"][0]["value"] == "7.1", f"手で書いた最初の予想も履歴に入る: {pr}")
+
 # --- ボットから独立していること
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "econ.py"), encoding="utf-8").read()
 for mod in ("bot", "safety", "strategy", "exchange", "hyperliquid"):

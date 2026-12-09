@@ -7,7 +7,7 @@
 仕事
   1. 予定     公式の発表元から、重要な経済指標の日時を集める（無料・登録なし）
                FOMC: 米連邦準備制度（FRB）の会合の予定ページ
-               CPI・雇用統計・PPI・JOLTS: 米労働統計局（BLS）の発表予定（ics）
+               CPI・雇用統計・PPI・JOLTS: 米労働統計局は自動の読み込みを断るので読まない（情報部の検索で記録）
                GDP・PCE: 米経済分析局（BEA）の発表予定（ics）
                新規失業保険申請件数・ISM: 決まった曜日・営業日のきまりから計算
                日銀の金融政策決定会合: 日本銀行の会合の予定ページ
@@ -27,6 +27,8 @@
   python econ.py pull    --data 置き場                         econ-data ブランチの記録を取ってくる
   python econ.py merge   --data 置き場 --old 前のecon.json --out econ.json
   python econ.py add-bls --file econ.json --name CPI|雇用統計|PPI|JOLTS --date YYYY-MM-DD --src-name 名前 --src-url URL
+  python econ.py forecast-update --file econ.json --id 発表のid --value 予想 --src-name 名前 --src-url URL
+                                                              発表前の最新の予想を履歴に足す（最初の予想は残る）
   python econ.py check   --before merge直後のecon.json --after 書き足したecon.json
   python econ.py react   --file econ.json                     検索で記録した発表の値動き（失敗は次の巡回でやり直す）
 """
@@ -234,11 +236,14 @@ def parse_boj(html):
 
 SOURCES = {
     "fomc": ("https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", parse_fomc),
-    "bls": ("https://www.bls.gov/schedule/news_release/bls.ics", lambda t: parse_ics(t, BLS_MAP, "bls")),
     "bea": ("https://apps.bea.gov/API/signup/release_dates.ics", lambda t: parse_ics(t, BEA_MAP, "bea")),
     "boj": ("https://www.boj.or.jp/mopo/mpmsche_minu/index.htm", parse_boj),
 }
 BEA_ALT = ("https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics",)
+# 米労働統計局（https://www.bls.gov/schedule/news_release/bls.ics）は自動の読み込みを 403 で断り続けたので、
+# 2026-12-10 に社長の判断で定期的な読み込みをやめた。CPI・雇用統計・PPI・JOLTS は情報部の検索（add-bls）で記録する。
+BLS_STOPPED = {"ok": False, "stopped": True,
+               "error": "自動の読み込みは停止中（米労働統計局が 403 で断り続けたため。2026-12-10 に停止）"}
 
 
 def _excerpt(text, n=700):
@@ -271,6 +276,7 @@ def collect(old_events, now, fetch=http_get):
             except Exception as e:
                 err = f"{type(e).__name__}: {e}"[:1000]
         status[key] = {"ok": err is None, "error": err, "at": now.astimezone(JST).isoformat(timespec="minutes")}
+    status["bls"] = dict(BLS_STOPPED, at=now.astimezone(JST).isoformat(timespec="minutes"))
     fresh["rule"] = rule_events(lo.astimezone(ET).date(), hi.astimezone(ET).date())
     status["rule"] = {"ok": True, "error": None, "at": now.astimezone(JST).isoformat(timespec="minutes")}
     events = {}
@@ -317,7 +323,9 @@ def reaction(candles, at_ms, step_min=1):
         return None
     p_pre, p0 = pre["o"], start["o"]
     out = {"price_before30": p_pre, "price_at": p0, "pre30_pct": round((p0 / p_pre - 1) * 100, 3),
-           "interval": f"{step_min}m"}
+           "interval": f"{step_min}m", "base_price": p0, "base_candle_t": t0,
+           "base_desc": f"発表の時刻を含む{step_min}分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+           "price_source": "HyperLiquid BTC perp candleSnapshot"}
     for k in STEPS:
         c = by_t.get(t0 + k * m - step)
         out[f"after{k}_pct"] = round((c["c"] / p0 - 1) * 100, 3) if c else None
@@ -410,6 +418,10 @@ def failure_lines(status):
     out = []
     for k, v in (status or {}).items():
         if isinstance(v, dict) and v.get("ok") is False:
+            if v.get("stopped"):
+                out.append(f"- {SOURCE_LABEL.get(k, k)}：公式の予定の自動取得は停止中（断られるため）。ここには載りません。"
+                           "予定が無いという意味ではありません（本社ページの経済指標の窓で、情報部が公式の予定を検索して出典つきで載せます）")
+                continue
             extra = "本社ページの経済指標の窓で、情報部が公式の予定を検索して出典つきで載せます" if k == "bls" else "前に読めた予定のまま表示しています"
             out.append(f"- 取得失敗：{SOURCE_LABEL.get(k, k)} の予定を読めませんでした。予定が無いという意味ではありません（{extra}）")
     return out
@@ -444,6 +456,7 @@ BLS_NAMES = {   # 検索で記録してよい米労働統計局の発表と、�
 }
 SEARCH_SRC = "search_bls"
 FILLABLE = ("prev", "forecast", "actual", "unit", "sources", "note")
+KEPT = ("forecast_at", "forecast_history")       # 道具と check が書く（手では書かない）
 FIXED = ("at", "at_ms", "name", "importance", "source", "country", "time_approx", "moved_from", "reaction", "trades")
 
 
@@ -475,7 +488,7 @@ def merge(data_dir, old, now):
             continue
         o = old_by_id.get(e["id"]) or (old_by_key.get((e["source"], e["name"], e["moved_from"])) if e.get("moved_from") else None) or {}
         x = dict(e)
-        for k in FILLABLE + ("forecast_at",):
+        for k in FILLABLE + KEPT:
             if o.get(k) is not None:
                 x[k] = o[k]
         if e["id"] in rx:
@@ -522,13 +535,34 @@ def add_bls(doc, key, day, src_name, src_url, now, time_hm=None):
         g = min(near, key=lambda x: abs(x["at_ms"] - e["at_ms"]))
         evs.remove(g)
         e["moved_from"] = g["at"]
-        for k in FILLABLE + ("forecast_at",):
+        for k in FILLABLE + KEPT:
             if g.get(k) is not None and k != "sources":
                 e[k] = g[k]
         msg = f"日時変更として置き換えました（前は {g['at']}）"
     evs.append(e)
     evs.sort(key=lambda x: (x["at_ms"], x["name"]))
     return msg
+
+
+def forecast_update(doc, event_id, value, now, src_name=None, src_url=None):
+    """発表前の最新の予想を、取得した時刻つきで履歴に足す。最初の予想（forecast）は変えない。発表後は断る"""
+    e = next((x for x in doc.get("events", []) if x["id"] == event_id), None)
+    if e is None:
+        raise ValueError(f"{event_id} という発表はありません")
+    if int(now.timestamp() * 1000) >= e["at_ms"]:
+        raise ValueError("発表の後なので、予想は変えられません")
+    if src_url and not src_url.startswith("https://"):
+        raise ValueError("出典は https のURL")
+    hist = e.setdefault("forecast_history", [])
+    if hist and hist[-1]["value"] == value:
+        return "前回と同じ予想なので、足しませんでした"
+    stamp = now.astimezone(JST).isoformat(timespec="minutes")
+    hist.append({"value": str(value), "at": stamp, "sources": [{"name": src_name, "url": src_url}] if src_url else []})
+    if e.get("forecast") is None:
+        e["forecast"] = str(value)
+        e["forecast_at"] = stamp
+        return "最初の予想として記録しました"
+    return "最新の予想として履歴に足しました（最初の予想はそのまま）"
 
 
 def check(before, after, now):
@@ -554,17 +588,17 @@ def check(before, after, now):
             sched = a.get("sources_schedule") or []
             if a["name"] not in names or not any(re.match(r"^https://([a-z0-9-]+\.)*bls\.gov/", str(x.get("url", ""))) for x in sched):
                 probs.append(f"{i}: 検索で足す予定は add-bls で、米労働統計局の公式ページを出典にする")
-            b = {k: v for k, v in a.items() if k not in FILLABLE + ("forecast_at",)}
+            b = {k: v for k, v in a.items() if k not in FILLABLE + KEPT}
             if a.get("moved_from"):    # 日時変更で引き継いだ予想は、前の予定の値として扱う
                 prev = next((x for x in b_by.values() if x["name"] == a["name"] and x["at"] == a["moved_from"]), None)
                 if prev:
-                    b.update({k: prev.get(k) for k in FILLABLE + ("forecast_at",)})
+                    b.update({k: prev.get(k) for k in FILLABLE + KEPT})
         for k in FIXED:
             if k in ("reaction",) and a.get("source") == SEARCH_SRC:
                 continue
             if a.get(k) != b.get(k):
                 probs.append(f"{i}: {k} は変えられない")
-        extra = set(a) - set(b) - set(FILLABLE) - {"forecast_at", "sources_schedule", "recorded_at", "reaction"}
+        extra = set(a) - set(b) - set(FILLABLE) - set(KEPT) - {"sources_schedule", "recorded_at", "reaction"}
         if extra:
             probs.append(f"{i}: 知らない項目 {sorted(extra)}")
         for k in ("prev", "forecast", "actual", "unit", "note"):
@@ -573,11 +607,28 @@ def check(before, after, now):
                 probs.append(f"{i}: {k} は文字列にする")
         if b.get("forecast") is not None and a.get("forecast") != b.get("forecast"):
             probs.append(f"{i}: 予想は一度書いたら変えない（発表前の値を残す）")
+        if a.get("forecast_at") != b.get("forecast_at") and not (b.get("forecast") is None and a.get("forecast") is not None):
+            probs.append(f"{i}: 最初の予想の記録時刻は変えない")
         if b.get("forecast") is None and a.get("forecast") is not None:
             if now_ms >= a["at_ms"]:
                 probs.append(f"{i}: 発表の後に予想を書いている（発表前の値だけを残す。分からなければ空のまま）")
             else:
-                a["forecast_at"] = now.astimezone(JST).isoformat(timespec="minutes")
+                stamp = now.astimezone(JST).isoformat(timespec="minutes")
+                a["forecast_at"] = stamp
+                if not a.get("forecast_history"):
+                    a["forecast_history"] = [{"value": a["forecast"], "at": stamp, "sources": a.get("sources") or []}]
+        hb, ha = b.get("forecast_history") or [], a.get("forecast_history") or []
+        if ha[:len(hb)] != hb:
+            probs.append(f"{i}: 予想の履歴は足すだけ（前の記録は変えない・消さない）")
+        for h in ha[len(hb):]:
+            if not (isinstance(h, dict) and isinstance(h.get("value"), str) and h.get("at")):
+                probs.append(f"{i}: 予想の履歴は forecast-update で足す")
+                continue
+            t = datetime.fromisoformat(h["at"])
+            if t.timestamp() * 1000 >= a["at_ms"] or now_ms >= a["at_ms"]:
+                probs.append(f"{i}: 発表の後に予想の履歴を足している（発表後の変更は禁止）")
+            elif abs(t.timestamp() - now.timestamp()) > 6 * 3600:
+                probs.append(f"{i}: 予想の履歴の時刻が今と合わない（forecast-update で足す）")
         if b.get("actual") is None and a.get("actual") is not None and now_ms < a["at_ms"]:
             probs.append(f"{i}: 発表の前に結果を書いている")
         for s in a.get("sources") or []:
@@ -665,6 +716,11 @@ def main():
         f = opt["--file"]
         doc = load(f, {"events": []})
         print(add_bls(doc, opt["--name"], opt["--date"], opt["--src-name"], opt["--src-url"], datetime.now(UTC), opt.get("--time")))
+        save(f, doc)
+    elif cmd == "forecast-update":
+        f = opt["--file"]
+        doc = load(f, {"events": []})
+        print(forecast_update(doc, opt["--id"], opt["--value"], datetime.now(UTC), opt.get("--src-name"), opt.get("--src-url")))
         save(f, doc)
     elif cmd == "check":
         doc, probs = check(load(opt["--before"], {}), load(opt["--after"], {}), datetime.now(UTC))
