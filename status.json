@@ -1,0 +1,31 @@
+{
+ "updated": "2026-12-10T04:57+09:00",
+ "sources": {
+  "fomc": {
+   "ok": true,
+   "error": null,
+   "at": "2026-12-10T04:57+09:00"
+  },
+  "bls": {
+   "ok": false,
+   "error": "HTTPError: HTTP Error 403: Forbidden",
+   "at": "2026-12-10T04:57+09:00"
+  },
+  "bea": {
+   "ok": false,
+   "error": "ValueError: 予定が1件も読めない（ページの形が変わった可能性）",
+   "at": "2026-12-10T04:57+09:00"
+  },
+  "boj": {
+   "ok": false,
+   "error": "ValueError: 予定が1件も読めない（ページの形が変わった可能性）",
+   "at": "2026-12-10T04:57+09:00"
+  },
+  "rule": {
+   "ok": true,
+   "error": null,
+   "at": "2026-12-10T04:57+09:00"
+  },
+  "reactions_errors": []
+ }
+}

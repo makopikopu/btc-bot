@@ -1,0 +1,295 @@
+{
+ "updated": "2026-12-10T04:57+09:00",
+ "events": [
+  {
+   "id": "fomc:FOMC 政策金利・声明:20261028T1800",
+   "at": "2026-10-29T03:00+09:00",
+   "at_ms": 1793210400000,
+   "name": "FOMC 政策金利・声明",
+   "country": "米国",
+   "importance": "高",
+   "source": "fomc",
+   "time_approx": false
+  },
+  {
+   "id": "fomc:FOMC 議長の会見:20261028T1830",
+   "at": "2026-10-29T03:30+09:00",
+   "at_ms": 1793212200000,
+   "name": "FOMC 議長の会見",
+   "country": "米国",
+   "importance": "高",
+   "source": "fomc",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261029T1230",
+   "at": "2026-10-29T21:30+09:00",
+   "at_ms": 1793277000000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 製造業景況指数:20261102T1500",
+   "at": "2026-11-03T00:00+09:00",
+   "at_ms": 1793631600000,
+   "name": "ISM 製造業景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 非製造業（サービス業）景況指数:20261104T1500",
+   "at": "2026-11-05T00:00+09:00",
+   "at_ms": 1793804400000,
+   "name": "ISM 非製造業（サービス業）景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261105T1330",
+   "at": "2026-11-05T22:30+09:00",
+   "at_ms": 1793885400000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261112T1330",
+   "at": "2026-11-12T22:30+09:00",
+   "at_ms": 1794490200000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261119T1330",
+   "at": "2026-11-19T22:30+09:00",
+   "at_ms": 1795095000000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261125T1330",
+   "at": "2026-11-25T22:30+09:00",
+   "at_ms": 1795613400000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 製造業景況指数:20261201T1500",
+   "at": "2026-12-02T00:00+09:00",
+   "at_ms": 1796137200000,
+   "name": "ISM 製造業景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261203T1330",
+   "at": "2026-12-03T22:30+09:00",
+   "at_ms": 1796304600000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 非製造業（サービス業）景況指数:20261203T1500",
+   "at": "2026-12-04T00:00+09:00",
+   "at_ms": 1796310000000,
+   "name": "ISM 非製造業（サービス業）景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "fomc:FOMC 政策金利・声明（経済見通しあり）:20261209T1900",
+   "at": "2026-12-10T04:00+09:00",
+   "at_ms": 1796842800000,
+   "name": "FOMC 政策金利・声明（経済見通しあり）",
+   "country": "米国",
+   "importance": "高",
+   "source": "fomc",
+   "time_approx": false
+  },
+  {
+   "id": "fomc:FOMC 議長の会見:20261209T1930",
+   "at": "2026-12-10T04:30+09:00",
+   "at_ms": 1796844600000,
+   "name": "FOMC 議長の会見",
+   "country": "米国",
+   "importance": "高",
+   "source": "fomc",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261210T1330",
+   "at": "2026-12-10T22:30+09:00",
+   "at_ms": 1796909400000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261217T1330",
+   "at": "2026-12-17T22:30+09:00",
+   "at_ms": 1797514200000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261224T1330",
+   "at": "2026-12-24T22:30+09:00",
+   "at_ms": 1798119000000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20261231T1330",
+   "at": "2026-12-31T22:30+09:00",
+   "at_ms": 1798723800000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 製造業景況指数:20270104T1500",
+   "at": "2027-01-05T00:00+09:00",
+   "at_ms": 1799074800000,
+   "name": "ISM 製造業景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 非製造業（サービス業）景況指数:20270106T1500",
+   "at": "2027-01-07T00:00+09:00",
+   "at_ms": 1799247600000,
+   "name": "ISM 非製造業（サービス業）景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20270107T1330",
+   "at": "2027-01-07T22:30+09:00",
+   "at_ms": 1799328600000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20270114T1330",
+   "at": "2027-01-14T22:30+09:00",
+   "at_ms": 1799933400000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20270121T1330",
+   "at": "2027-01-21T22:30+09:00",
+   "at_ms": 1800538200000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "fomc:FOMC 政策金利・声明:20270127T1900",
+   "at": "2027-01-28T04:00+09:00",
+   "at_ms": 1801076400000,
+   "name": "FOMC 政策金利・声明",
+   "country": "米国",
+   "importance": "高",
+   "source": "fomc",
+   "time_approx": false
+  },
+  {
+   "id": "fomc:FOMC 議長の会見:20270127T1930",
+   "at": "2027-01-28T04:30+09:00",
+   "at_ms": 1801078200000,
+   "name": "FOMC 議長の会見",
+   "country": "米国",
+   "importance": "高",
+   "source": "fomc",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20270128T1330",
+   "at": "2027-01-28T22:30+09:00",
+   "at_ms": 1801143000000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 製造業景況指数:20270201T1500",
+   "at": "2027-02-02T00:00+09:00",
+   "at_ms": 1801494000000,
+   "name": "ISM 製造業景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:ISM 非製造業（サービス業）景況指数:20270203T1500",
+   "at": "2027-02-04T00:00+09:00",
+   "at_ms": 1801666800000,
+   "name": "ISM 非製造業（サービス業）景況指数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  },
+  {
+   "id": "rule:新規失業保険申請件数:20270204T1330",
+   "at": "2027-02-04T22:30+09:00",
+   "at_ms": 1801747800000,
+   "name": "新規失業保険申請件数",
+   "country": "米国",
+   "importance": "中",
+   "source": "rule",
+   "time_approx": false
+  }
+ ]
+}
