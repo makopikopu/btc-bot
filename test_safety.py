@@ -9,9 +9,13 @@
   資金管理（大きすぎる量・レバレッジ超え・損切りが逆側・日次損失）
 """
 import os
+import subprocess
+import sys
 import tempfile
 
 from exchange import PaperBroker
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 from safety import FLATTEN, HALT_NEW, HARD, NORMAL, Limits, SafetyGuard
 
 
@@ -356,17 +360,55 @@ def 始めた時から20パーセント減ったら社長が解除するまで�
 
 
 @case
-def 資産が増えたら1回の損失を段階的に下げる():
+def 取引の利益が増えたら1回の損失を段階的に下げる():
     m, b, _, _ = setup()
     g = guard_with(m, b, risk=0.02)
     g.audit()                    # 始めた時 1000
     for eq, want in [(1000, 0.02), (4999, 0.02), (5000, 0.015), (7500, 0.01), (10000, 0.0075), (15000, 0.005)]:
-        assert abs(g.risk_now(eq) - want) < 1e-12, (eq, g.risk_now(eq))
-    b.cash = 6000
+        set_trade_equity(b, m, eq)
+        assert abs(g.risk_now() - want) < 1e-12, (eq, g.risk_now())
+
+
+@case
+def 入金では段階が進まない():
+    m, b, g, _ = started(risk=0.02)
+    b.deposit(9000)              # 資金は10倍だが、取引の利益ではない
+    assert abs(g.risk_now() - 0.02) < 1e-12
+    set_trade_equity(b, m, 15000)   # 取引の利益 +5000 → 最初の資金の6倍
+    assert abs(g.risk_now() - 0.015) < 1e-12
     sz = g.size_for(50000, 0.02)
     loss = sz * g.loss_per_btc(50000, 49000)
-    assert loss <= 6000 * 0.015 + 1e-6 and loss > 6000 * 0.014
-    assert abs(g.risk_now(800) - 0.02) < 1e-12   # 減っているときは今の資金の2%（量は自動で小さくなる）
+    assert loss <= 15000 * 0.015 + 1e-6 and loss > 15000 * 0.014, "量は今の資金に段階の割合をかけて決める"
+
+
+@case
+def 一度下げた段階は自動で上げない():
+    m, b, g, msgs = started(risk=0.02)
+    set_trade_equity(b, m, 7600)     # 7.6倍 → 1%
+    assert abs(g.risk_now() - 0.01) < 1e-12
+    set_trade_equity(b, m, 3000)     # 負けて3倍に戻っても
+    assert abs(g.risk_now() - 0.01) < 1e-12 and g.st["risk_cap"] == 0.01
+    g2 = SafetyGuard(b, Limits(risk=0.02), g.dir, notify=lambda x: None, now_ms=m.now_ms, require_state=True)
+    assert abs(g2.risk_now() - 0.01) < 1e-12, "起動し直しても上げない"
+    g3, _ = regen(m, b, g2)
+    assert g3.st["risk_cap"] == 0.01, "状態ファイルが消えても監査記録から戻す"
+    b.trading_pnl = lambda since: (_ for _ in ()).throw(ConnectionError("x"))
+    assert abs(g2.risk_now() - 0.01) < 1e-12, "取引の損益が取れなくても上げない"
+
+
+@case
+def どんな値でも1回の損失は設定の1パーセントを超えない():
+    import random
+    rnd = random.Random(1)
+    m, b, g, _ = started()           # 設定は1%
+    for _ in range(300):
+        set_trade_equity(b, m, rnd.choice([1, 500, 999, 1000, 1001, 4999, 5000, 7500, 1e4, 1e5, 1e7]))
+        if rnd.random() < 0.3:
+            b.deposit(rnd.choice([-500, 100, 5000, 1e6]))
+        assert g.risk_now() <= 0.01 + 1e-15
+        assert g.risk_now(rnd.choice([0, 1, 1e9])) <= 0.01 + 1e-15
+    g.st["risk_cap"] = 0.05          # 状態ファイルにおかしな値が入っていても
+    assert g.risk_now() <= 0.01 + 1e-15
 
 
 @case
@@ -378,14 +420,19 @@ def 設定で下げた損失はそのまま使う():
 
 
 @case
-def 入金したら始めた時の資金を記録し直せる():
-    m, b, _, _ = setup()
-    g = guard_with(m, b)
+def rebaseは廃止して基準も損失も変えない():
+    m, b, g, _ = started()
+    trade_loss(b, m, 150)
     g.audit()
-    b.cash = 3000                # 入金
-    g.st["start_equity"] = None  # python safety.py rebase と同じ
-    g.audit()
-    assert g.st["start_equity"] == 3000 and abs(g.risk_now(3000) - 0.01) < 1e-12
+    before = open(g.state_path).read()
+    env = dict(os.environ, SAFETY_STATE_DIR=g.dir)
+    r = subprocess.run([sys.executable, os.path.join(HERE, "safety.py"), "rebase"], env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "廃止" in r.stdout, r.stdout + r.stderr
+    assert open(g.state_path).read() == before, "状態ファイルを変えない"
+    wf = open(os.path.join(HERE, ".github", "workflows", "safety.yml"), encoding="utf-8").read()
+    opts = [l for l in wf.splitlines() if "options:" in l]
+    assert opts and "rebase" not in opts[0], "緊急ボタンから rebase を外す"
 
 
 # ---------------- 二重注文 ----------------
@@ -1288,18 +1335,48 @@ def 解除しても取引の損失が二十パーセント以上ならまた止�
     assert g.kill_mode() == HALT_NEW
 
 
-@case
-def 取引の損益が取れないときは資金の増減で判断する():
-    m, b, g, msgs = started()
+def broken(since):
+    raise ConnectionError("わざと起こした障害")
 
-    def broken(since):
-        raise ConnectionError("わざと起こした障害")
+
+@case
+def 取引の損益が取れないときは入出金を除いた資金の増減で判断する():
+    m, b, g, msgs = started()
     b.trading_pnl = broken
-    b.deposit(-250)              # 出金だが、取引の損益が分からないので損失とみなす（安全側）
+    b.deposit(-250)              # 出金は損失と数えない
     for _ in range(3):
         g.audit()
-    assert g.kill_mode() == HALT_NEW and "資金の増減" in g.st["halts"][0]["reason"]
+    assert g.kill_mode() == NORMAL and not g.st["data_blind"]
     assert sum("取引の損益が取れません" in x for x in msgs) == 1, "警告は続けて出さない"
+    b.deposit(2000)              # 入金で損失は隠れない
+    trade_loss(b, m, 200)
+    g.audit()
+    assert g.kill_mode() == HALT_NEW and "入出金を除く" in g.st["halts"][0]["reason"]
+
+
+@case
+def 取引の損益も入出金も取れなければ新しく建てないが損切りは守る():
+    m, b, g, msgs = started()
+    assert open_ok(g, intent="P")
+    b.trading_pnl = broken
+    b.net_flows = broken
+    g.audit()
+    assert g.st["data_blind"] and any("入出金も取れません" in x for x in msgs)
+    b.orders = []                # 損切りが消えても
+    g.audit()
+    assert any(o["kind"] == "sl" for o in b.orders), "持っているポジションの損切りは置き直す"
+    m.px = 48000
+    b.check()
+    m.px = 50000
+    g.audit()
+    m.t += 11 * 60_000
+    assert open_ok(g, intent="Q") is None, "新しくは建てない"
+    ok, why, _ = g.check_entry(1, 0.001, 50000, 49000, "R")
+    assert not ok and "入出金も取れない" in why
+    assert g.kill_mode() == NORMAL, "社長の解除が要る停止にはしない"
+    del b.trading_pnl, b.net_flows   # 取れるようになったら
+    g.audit()
+    assert not g.st["data_blind"] and open_ok(g, intent="S"), "自動で再開する"
 
 
 @case
@@ -1460,6 +1537,169 @@ def 持っている間に数え始めても含み損益を二重に数えない(
     assert abs(g.trade_pnl()) < 1e-6, g.trade_pnl()
     m.px = 48000                       # さらに 10 USD の含み損
     assert abs(g.trade_pnl() + 10) < 0.2, g.trade_pnl()
+
+
+
+# ---------------- 運用期間（20%停止の後は社長が新しい期間を承認するまで再開しない） ----------------
+def hit_dd(m, b, g, usd=200):
+    trade_loss(b, m, usd)
+    g.audit()
+    assert g.kill_mode() == HALT_NEW and g.st["period_dd_hit"]
+
+
+@case
+def 二十パーセント停止はresumeでは外れない():
+    m, b, g, msgs = started()
+    hit_dd(m, b, g)
+    g.halt(HALT_NEW, "社長が止めた")
+    g.resume()
+    assert [h.get("tag") for h in g.st["halts"]] == ["drawdown"], "ほかの停止だけ外れる"
+    assert any("new-period" in x for x in msgs)
+    trade_loss(b, m, -500)       # 取引で取り戻しても
+    g.audit()
+    assert g.kill_mode() == HALT_NEW and open_ok(g, intent="X") is None
+
+
+@case
+def 新しい運用期間の承認でだけ再開し前の期間の損失は残る():
+    m, b, g, msgs = started()
+    hit_dd(m, b, g, 210)
+    ok, why = g.request_new_period("")
+    assert not ok and "理由" in why
+    ok, why = g.request_new_period("見直し済み")
+    assert ok
+    assert open_ok(g, intent="X") is None, "見回りで新しい期間が始まるまでは建てない"
+    ok, why = g.request_new_period("二度押し")
+    assert not ok
+    m.t += 60_000
+    g.audit()
+    assert g.kill_mode() == NORMAL and g.st["period_no"] == 2
+    assert g.st["start_equity"] == 790 and abs(g.trade_pnl()) < 1e-6
+    p = g.st["periods"][0]
+    assert p["no"] == 1 and abs(p["pnl"] + 210) < 1e-6 and p["dd_hit"] and p["start_equity"] == 1000
+    assert abs(g.st["life_pnl_before"] + 210) < 1e-6 and g.st["first_equity"] == 1000
+    assert g.st["dd_run"] == 1
+    assert g.st["day_halted"], "同じ日の損失は日次上限にも数える"
+    m.t += 24 * HOUR             # 翌日
+    g.audit()
+    m.t += 11 * 60_000
+    assert open_ok(g, intent="Y"), "再開して建てられる"
+    log = read_log(g)
+    assert any(r.get("closed_period") for r in log), "前の期間の記録が監査記録に残る"
+
+
+@case
+def 二十パーセント停止が二期間続いたら再検証済みでないと再開しない():
+    m, b, g, _ = started()
+    hit_dd(m, b, g)
+    assert g.request_new_period("1回目")[0]
+    m.t += 60_000
+    g.audit()
+    hit_dd(m, b, g, 0.2 * g.st["start_equity"])
+    ok, why = g.request_new_period("2回目")
+    assert not ok and "再検証" in why
+    g2, _ = regen(m, b, g)       # 状態ファイルが消えても数は戻る
+    assert not g2.request_new_period("2回目")[0]
+    g2.resume()
+    ok, _ = g2.request_new_period("再検証が終わった", reverified=True)
+    assert ok
+    m.t += 60_000
+    g2.audit()
+    assert g2.kill_mode() == NORMAL and g2.st["period_no"] == 3 and g2.st["dd_run"] == 0
+    assert len(g2.st["periods"]) == 2
+
+
+@case
+def 停止なしで期間を変えても連続は数え直す():
+    m, b, g, _ = started()
+    hit_dd(m, b, g)
+    assert g.request_new_period("1回目")[0]
+    m.t += 60_000
+    g.audit()
+    assert g.request_new_period("練習から本番の準備")[0]   # 20%停止が無い期間の終わり
+    m.t += 60_000
+    g.audit()
+    assert g.st["dd_run"] == 0 and g.st["period_no"] == 3
+
+
+@case
+def 新しい運用期間でも今日の損失は続けて数える():
+    m, b, g, _ = started(daily_loss=0.04)
+    g.audit()
+    trade_loss(b, m, 30)
+    g.audit()
+    assert g.request_new_period("途中で切り替え")[0]
+    m.t += 60_000
+    g.audit()
+    trade_loss(b, m, 15)         # 今日の合計 45（始めの資金 1000 の 4.5%）
+    g.audit()
+    assert g.st["day_halted"], "期間を変えても今日の損失は消えない"
+
+
+@case
+def 期間の記録は状態ファイルが消えても監査記録から戻る():
+    m, b, g, _ = started()
+    hit_dd(m, b, g)
+    assert g.request_new_period("見直し済み")[0]
+    m.t += 60_000
+    g.audit()
+    trade_loss(b, m, 50)
+    g.audit()
+    g2, _ = regen(m, b, g)
+    for k in ("period_no", "first_equity", "life_pnl_before", "dd_run", "start_equity", "start_ms"):
+        assert g2.st[k] == g.st[k], (k, g2.st[k], g.st[k])
+    assert len(g2.st["periods"]) == 1
+    assert not any(h.get("tag") == "drawdown" for h in g2.st["halts"]), "外れた20%停止を戻さない"
+    hit_dd(m, b, g2, 0.2 * g2.st["start_equity"])
+    g3, _ = regen(m, b, g2)
+    assert any(h.get("tag") == "drawdown" for h in g3.st["halts"]) and g3.st["period_dd_hit"]
+
+
+@case
+def 承認待ちの新しい期間も作り直しで消えない():
+    m, b, g, _ = started()
+    hit_dd(m, b, g)
+    assert g.request_new_period("見直し済み")[0]
+    g2, _ = regen(m, b, g)
+    assert g2.st["pending_period"] and g2.st["pending_period"]["reason"] == "見直し済み"
+
+
+@case
+def 毎日の要約に期間と損益と停止が入り秘密は入らない():
+    m, b, g, _ = started()
+    hit_dd(m, b, g)
+    s = g.summary()
+    assert "第1期" in s and "止まっている" in s and "20%" in s
+    for word in ("HL_SECRET", "0x", "KEY"):
+        assert word not in s
+
+
+@case
+def HyperLiquidの入出金を記録から数える():
+    from exchange import HLBroker
+    hb = HLBroker.__new__(HLBroker)
+    hb.addr = "0xMe"
+    recs = [
+        {"time": 1, "hash": "a", "delta": {"type": "deposit", "usdc": "100"}},
+        {"time": 2, "hash": "b", "delta": {"type": "withdraw", "usdc": "30", "fee": "1"}},
+        {"time": 3, "hash": "c", "delta": {"type": "accountClassTransfer", "usdc": "10", "toPerp": False}},
+        {"time": 4, "hash": "d", "delta": {"type": "internalTransfer", "usdc": "5", "user": "0xother",
+                                           "destination": "0xme", "fee": "0"}},
+        {"time": 5, "hash": "e", "delta": {"type": "internalTransfer", "usdc": "7", "user": "0xme",
+                                           "destination": "0xother", "fee": "1"}},
+    ]
+
+    class Info:
+        def user_non_funding_ledger_updates(self, addr, t, now):
+            return [r for r in recs if r["time"] >= t]
+    hb.info = Info()
+    assert abs(hb.net_flows(0) - (100 - 30 - 10 + 5 - 7)) < 1e-9, hb.net_flows(0)
+    recs.append({"time": 6, "hash": "f", "delta": {"type": "vaultDeposit", "usdc": "1"}})
+    try:
+        hb.net_flows(0)
+        raise AssertionError("数え方の分からない記録は例外にする")
+    except ValueError:
+        pass
 
 
 if __name__ == "__main__":

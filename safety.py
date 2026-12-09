@@ -12,7 +12,8 @@
   3. 注文重複      同じ合図で二度建てない。ポジションや注文が残っていたら建てない
   4. 損切り監視    ポジションに損切り注文が無ければ置き直す。置けなければ決済する
   5. 緊急停止      新規停止 / 全部決済。理由と時刻を状態ファイルに保存し、再起動しても解除されない。
-                   解除は社長の操作（resume）だけ
+                   解除は社長の操作（resume）だけ。20%停止は resume では外れず、
+                   社長が新しい運用期間を承認（new-period）したときだけ外れる
   6. 線の検査      Claude などが出した線がおかしくないか調べる（遠すぎ・逆転・頻繁すぎ など）
   7. 設定の検査    社長の申請記録があるか・範囲内か。危ない方への変更は一度に少しずつ、翌朝から
   8. 監査記録      許可・拒否・停止・対処を、理由と検査した数字つきで safety_log.jsonl に残す
@@ -22,8 +23,13 @@
   python safety.py stop      新しく建てるのを止める（持っているポジションと損切りはそのまま）
   python safety.py flatten   全部決済して止める
   python safety.py resume    止めたのを解除する（社長だけが使う）
-  python safety.py rebase    入金・出金のあとに「始めた時の資金」を記録し直す（社長だけが使う）
+  python safety.py new-period 理由 [--reverified]
+                             新しい運用期間を始める（社長だけが使う）。今の期間の損益を記録に残し、
+                             次の見回りの資金を新しい基準にする。20%停止はこれでだけ外れる。
+                             20%停止が2期間続いたら、--reverified（戦略の再検証が済んだ印）が無いと断る
+  python safety.py rebase    廃止（過去の損失を消さないため）。何もせず new-period を案内する
   python safety.py status    いまの状態を表示
+  python safety.py summary   毎日の要約（運用期間・損益・停止）を表示
   python safety.py init      状態ファイルを最初に1回だけ作る
   python safety.py log [件数] 監査記録（許可・拒否・停止・対処）の新しいものを表示
   python safety.py heartbeat ボットが動いているか（止まっていたら終了コード1）。見張り役が使う
@@ -55,6 +61,8 @@ HARD = {
 }
 
 NORMAL, HALT_NEW, FLATTEN = "normal", "halt_new", "flatten"
+DRAWDOWN = "drawdown"   # 20%停止の印。resume では外れず、新しい運用期間の承認でだけ外れる
+DD_RUN_REVERIFY = 2     # 20%停止で終わった運用期間がこの数だけ続いたら、戦略の再検証が済むまで再開しない
 
 
 @dataclass
@@ -123,7 +131,18 @@ class SafetyGuard:
                 "start_ms": None,         # 始めた時刻。取引の損益はここから数える（入金・出金は含めない）
                 "day_start_tpnl": None,   # その日の始めの、取引の損益の累計
                 "loss_run": 0,            # 続けて負けた回数
-                "rest_until": 0}          # 連敗で休む期限（ミリ秒）
+                "rest_until": 0,          # 連敗で休む期限（ミリ秒）
+                # ---- 運用期間（20%停止の後は、社長が新しい期間を承認するまで再開しない） ----
+                "period_no": 1,           # 今の運用期間の番号
+                "periods": [],            # 終わった運用期間の記録（消さない）
+                "period_dd_hit": False,   # 今の期間で20%停止に達したか
+                "dd_run": 0,              # 20%停止で終わった期間が何回続いているか
+                "pending_period": None,   # 社長が承認した新しい期間（次の見回りで始める）
+                "first_equity": None,     # 最初の運用期間の始めの資金（リスクの段階の基準）
+                "life_pnl_before": 0.0,   # 終わった期間の取引の損益の合計（入金・出金を含めない）
+                "risk_cap": None,         # 段階で下げた1回の損失の割合。自動では上げない
+                "data_blind": False,      # 取引の損益も入出金も取れない（新しく建てない）
+                "last_seen": None}        # 最後に見た資金と取引の損益（毎日の要約に使う）
         problem = None
         if os.path.exists(self.state_path):
             try:
@@ -140,7 +159,8 @@ class SafetyGuard:
             problem = "状態ファイルが無いのに監査記録が残っている（作り直された可能性）"
         if problem:
             got = _recover_from_log(self.log_path)
-            for k in ("start_equity", "start_ms", "start_tpnl_offset", "rest_until"):
+            for k in ("start_equity", "start_ms", "start_tpnl_offset", "rest_until", "period_no", "periods",
+                      "period_dd_hit", "dd_run", "pending_period", "first_equity", "life_pnl_before", "risk_cap"):
                 if got.get(k) is not None:
                     base[k] = got[k]
             for h in got.get("halts", []):
@@ -179,24 +199,85 @@ class SafetyGuard:
             return FLATTEN
         return HALT_NEW if modes else NORMAL
 
-    def halt(self, mode, why):
+    def halt(self, mode, why, tag=None):
         if mode not in (HALT_NEW, FLATTEN):
             raise ValueError(mode)
-        if any(h["mode"] == mode and h["reason"] == why for h in self.st["halts"]):
+        if any(h["mode"] == mode and (h["reason"] == why or (tag and h.get("tag") == tag))
+               for h in self.st["halts"]):
             return  # 同じ理由ですでに止まっている
         at = datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")
-        self.st["halts"].append({"mode": mode, "reason": why, "at": at})
+        h = {"mode": mode, "reason": why, "at": at, **({"tag": tag} if tag else {})}
+        self.st["halts"].append(h)
         self._save()
-        self._log("stop", f"緊急停止: {'新規停止' if mode == HALT_NEW else '全部決済'}（{why}）",
-                  halt={"mode": mode, "reason": why, "at": at})
+        self._log("stop", f"緊急停止: {'新規停止' if mode == HALT_NEW else '全部決済'}（{why}）", halt=h)
 
     def resume(self, by="社長"):
-        old = self.st["halts"]
-        self.st["halts"] = []
+        """停止を解除する。20%停止だけは外さない（新しい運用期間の承認でだけ外れる）"""
+        kept = [h for h in self.st["halts"] if h.get("tag") == DRAWDOWN]
+        old = [h for h in self.st["halts"] if h.get("tag") != DRAWDOWN]
+        self.st["halts"] = kept
         self.st["loss_streak"] = 0
         self._save()
-        self._log("action", f"{by}が停止を解除しました（解除した停止: {len(old)} 件）",
-                  released=old, resumed=True)
+        note = "。20%停止は解除できません（新しい運用期間の承認 new-period が必要）" if kept else ""
+        self._log("action", f"{by}が停止を解除しました（解除した停止: {len(old)} 件）{note}",
+                  released=old, kept=kept, resumed=True)
+
+    # ================= 運用期間 =================
+    # 20%停止で、その運用期間は終わり。再開は、社長が新しい運用期間を承認したときだけ。
+    # 前の期間の損益は消さずに periods と監査記録に残す（rebase のような帳消しはしない）。
+    def request_new_period(self, reason, by="社長", reverified=False):
+        """社長の承認を受け付ける。(True, 説明) か (False, 断った理由)。
+        今の資金は次の見回りで取引所から読み、そこで新しい期間を始める"""
+        reason = (reason or "").strip()
+        if not reason:
+            return False, "理由が書かれていません（記録に残すため必要です）"
+        if self.st.get("pending_period"):
+            return False, "承認済みの新しい運用期間が、まだ始まっていません（次の見回りで始まります）"
+        run = self.st.get("dd_run", 0) + (1 if self.st.get("period_dd_hit") else 0)
+        if run >= DD_RUN_REVERIFY and not reverified:
+            return False, (f"20%停止で終わった運用期間が {run} 回続いています。戦略の再検証が済むまで再開しません"
+                           "（済んだら「再検証済み」の印をつけて承認してください）")
+        at = datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")
+        self.st["pending_period"] = {"by": by, "reason": reason, "reverified": bool(reverified), "at": at}
+        self._save()
+        self._log("action", f"{by}が新しい運用期間（第{self.st['period_no'] + 1}期）を承認しました（{reason}）"
+                            f"{'。戦略の再検証済み' if reverified else ''}。次の見回りで始めます",
+                  pending_period=self.st["pending_period"])
+        return True, "承認を受け付けました。次の見回りで新しい運用期間を始めます"
+
+    def _start_new_period(self, eq):
+        """承認された新しい運用期間を始める（見回りの中で、取引所の資金を読んだ後に呼ぶ）"""
+        req = self.st["pending_period"]
+        tp = self.trade_pnl()
+        pnl, basis = (tp, "取引の損益") if tp is not None else (eq - self.st["start_equity"], "資金の増減")
+        now_at = datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")
+        done = {"no": self.st["period_no"], "start_equity": self.st["start_equity"], "start_ms": self.st["start_ms"],
+                "end_at": now_at, "end_equity": round(eq, 4), "pnl": round(pnl, 4), "basis": basis,
+                "dd_hit": bool(self.st.get("period_dd_hit")), "next_by": req["by"], "next_reason": req["reason"],
+                "reverified": req["reverified"]}
+        self.st["periods"] = self.st.get("periods", []) + [done]
+        if basis == "取引の損益":
+            self.st["life_pnl_before"] = round(self.st.get("life_pnl_before", 0.0) + pnl, 6)
+        self.st["dd_run"] = 0 if req["reverified"] else (self.st.get("dd_run", 0) + 1 if done["dd_hit"] else 0)
+        if tp is not None and self.st.get("day_start_tpnl") is not None:
+            # 今日の損失は続けて数える（新しい基準では、ここでの取引の損益がほぼ0になるため、ずらす）
+            self.st["day_start_tpnl"] = self.st["day_start_tpnl"] - tp
+        else:
+            self.st["day_start_tpnl"] = None
+        self.st.update(period_no=done["no"] + 1, period_dd_hit=False, pending_period=None,
+                       start_equity=eq, start_ms=self.now_ms(), start_tpnl_offset=0.0)
+        self.st["start_tpnl_offset"] = self._baseline_offset(eq)
+        self.st["halts"] = [h for h in self.st["halts"] if h.get("tag") != DRAWDOWN]
+        self._save()
+        self._log("action", f"第{done['no']}期を終え、第{self.st['period_no']}期を始めました"
+                            f"（第{done['no']}期の損益 {pnl:+,.2f} USD〔{basis}〕、新しい基準 {eq:,.2f} USD。"
+                            f"20%停止で終わった期間の連続 {self.st['dd_run']} 回）",
+                  closed_period=done, start_equity=eq, start_ms=self.st["start_ms"],
+                  start_tpnl_offset=self.st["start_tpnl_offset"], period=self._period_snapshot())
+
+    def _period_snapshot(self):
+        return {k: self.st.get(k) for k in ("period_no", "periods", "period_dd_hit", "dd_run", "first_equity",
+                                            "life_pnl_before", "risk_cap", "pending_period")}
 
     # ================= 取引の損益（入金・出金を含めない） =================
     # 口座の資金は入金・出金でも増減する。損失の判定（20%停止・日次損失・連敗）は、
@@ -215,14 +296,49 @@ class SafetyGuard:
             if not self.st.get("tpnl_failing"):
                 self.st["tpnl_failing"] = True
                 self._save()
-                self._log("alert", f"取引の損益が取れません（{e}）。取れるまで、資金の増減で損失を判断します"
-                                   "（出金も損失に見えます）")
+                self._log("alert", f"取引の損益が取れません（{e}）。取れるまで、入出金を除いた資金の増減で損失を判断します"
+                                   "（入出金も取れなければ、新しく建てません）")
             return None
         if self.st.get("tpnl_failing"):
             self.st["tpnl_failing"] = False
             self._save()
             self._log("info", "取引の損益がまた取れるようになりました")
         return float(v) + self.st.get("start_tpnl_offset", 0.0)
+
+    def net_flows(self):
+        """今の運用期間の始めからの入金 − 出金（USD）。取れなければ None"""
+        if not hasattr(self.b, "net_flows") or not self.st.get("start_ms"):
+            return None
+        try:
+            v = self.b.net_flows(self.st["start_ms"])
+            return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
+        except Exception:
+            return None
+
+    def _period_loss(self, eq, tp):
+        """今の運用期間の損失（USD、プラスが損）と、何で数えたか。
+        取引の損益 → 取れなければ、資金の増減から入出金を引いたもの → それも取れなければ資金の増減（出金も損に見える）。
+        取引の損益も入出金も取れないときは、新しく建てない（持っているポジションの損切りの管理は続ける）"""
+        start = self.st["start_equity"]
+        if tp is not None:
+            lost, basis, blind = -tp, "取引の損益", False
+        else:
+            flows = self.net_flows()
+            if flows is not None:
+                lost, basis, blind = start + flows - eq, "資金の増減（入出金を除く）", False
+            else:
+                # 取引の損益を数えられない取引所（古いテスト用など）は、これまでどおり資金の増減で見る
+                blind = hasattr(self.b, "trading_pnl")
+                lost, basis = start - eq, "資金の増減"
+        if blind != bool(self.st.get("data_blind")):
+            self.st["data_blind"] = blind
+            self._save()
+            if blind:
+                self._log("alert", "取引の損益も入出金も取れません。取れるまで新しく建てません"
+                                   "（持っているポジションの損切りは見回りを続けます）", data_blind=True)
+            else:
+                self._log("info", "損失を数えられるようになったので、新しく建てるのを再開します", data_blind=False)
+        return lost, basis
 
     def _baseline_offset(self, eq):
         """数え始めの時点で、取引の損益が (資金 − 始めた時の資金) になるように合わせる数。
@@ -315,15 +431,37 @@ class SafetyGuard:
             return None, f"{why}証拠金が足りない（{lev}倍で {notional / lev:,.2f} USD 必要、使えるのは {avail:,.2f} USD）"
         return lev, ""
 
-    # ---- 攻め → 守り（資産の倍率で1回の損失を下げる） ----
-    def risk_now(self, eq):
-        """今の1回の損失の割合。設定の値と、資産の倍率で決まる段階の、小さいほう"""
+    # ---- 攻め → 守り（取引で増えた倍率で1回の損失を下げる） ----
+    def growth_mult(self):
+        """取引の利益で、最初の資金の何倍になったか。入金・出金は含めない。取れなければ None"""
+        base = self.st.get("first_equity") or self.st.get("start_equity")
+        tp = self.trade_pnl()
+        if not base or tp is None:
+            return None
+        return (base + self.st.get("life_pnl_before", 0.0) + tp) / base
+
+    def risk_now(self, eq=None):
+        """今の1回の損失の割合。設定の値・取引の利益の倍率で決まる段階・前に下げた段階の、いちばん小さい値。
+        段階で一度下げたら、自動では上げない（取引の損益が取れないときも、前に下げた段階のまま）。
+        設定の値（今は1%）を超えることはない"""
         r = self.lim.risk
-        start = self.st.get("start_equity")
-        if start and _good(eq):
-            for mult, tier in self.lim.growth_tiers:
-                if eq >= start * mult:
-                    r = min(r, tier)
+        mult = self.growth_mult()
+        tier_r = None
+        if mult is not None:
+            for m, tier in self.lim.growth_tiers:
+                if mult >= m:
+                    tier_r = tier if tier_r is None else min(tier_r, tier)
+        cap = self.st.get("risk_cap")
+        if tier_r is not None and tier_r < r and (cap is None or tier_r < cap):
+            self.st["risk_cap"] = tier_r
+            self._save()
+            self._log("action", f"取引の利益が最初の資金の {mult:.2f} 倍になったので、1回の損失を {tier_r:.2%} に下げます"
+                                "（自動では上げません）", risk_cap=tier_r)
+            cap = tier_r
+        if tier_r is not None:
+            r = min(r, tier_r)
+        if cap is not None:
+            r = min(r, cap)
         return r
 
     def check_entry(self, side, sz, entry_px, stop_px, intent_id):
@@ -333,6 +471,10 @@ class SafetyGuard:
             return False, "緊急停止中", None
         if self.st["unknown_fill"]:
             return False, "前の注文が通ったか分からないまま（確認が取れるまで建てない）", None
+        if self.st.get("data_blind"):
+            return False, "取引の損益も入出金も取れない（損失を正しく数えられるまで建てない）", None
+        if self.st.get("pending_period"):
+            return False, "新しい運用期間が始まる前（次の見回りで始まる）", None
         eq = self.b.equity()
         avail = self.b.available()
         if (not _good(eq) or not _good(entry_px) or not isinstance(avail, (int, float))
@@ -604,6 +746,11 @@ class SafetyGuard:
             self._log(kind, f"始めた時の資金を記録しました: {eq:,.2f} USD{note}",
                       start_equity=eq, start_ms=self.st["start_ms"])
             self.st["baseline_unknown"] = False
+            if not self.st.get("first_equity"):
+                self.st["first_equity"] = eq
+                self._save()
+                self._log("info", f"最初の運用期間の資金を記録しました: {eq:,.2f} USD（リスクの段階の基準）",
+                          first_equity=eq)
         elif not self.st.get("start_ms"):
             # この修正より前に始めた状態ファイル: ここから取引の損益を数える（それまでの取引は無い前提で、記録に残す）
             self.st["start_ms"] = self.now_ms()
@@ -613,12 +760,26 @@ class SafetyGuard:
                               f"それまでの増減 {self.st['start_tpnl_offset']:+,.2f} USD は損益に含めます）",
                       start_equity=self.st["start_equity"], start_ms=self.st["start_ms"],
                       start_tpnl_offset=self.st["start_tpnl_offset"])
+        if not self.st.get("first_equity"):
+            # この修正より前の状態ファイル: 今の運用期間の始めの資金を、リスクの段階の基準にする
+            self.st["first_equity"] = self.st["start_equity"]
+            self._save()
+            self._log("info", f"リスクの段階の基準を記録しました: {self.st['first_equity']:,.2f} USD",
+                      first_equity=self.st["first_equity"])
+        if self.st.get("pending_period"):
+            self._start_new_period(eq)
         tp = self.trade_pnl()
         self._day_check(eq, tp)
-        lost, basis = (-tp, "取引の損益") if tp is not None else (self.st["start_equity"] - eq, "資金の増減")
+        lost, basis = self._period_loss(eq, tp)
+        self.st["last_seen"] = {"eq": round(eq, 4), "tp": None if tp is None else round(tp, 4),
+                                "at": datetime.fromtimestamp(self.now_ms() / 1000, JST).isoformat(timespec="seconds")}
         if lost >= self.st["start_equity"] * self.lim.max_drawdown - 1e-9:   # ちょうど20%でも止める
+            if not self.st.get("period_dd_hit"):
+                self.st["period_dd_hit"] = True
+                self._save()
             self.halt(HALT_NEW, f"始めた時の資金 {self.st['start_equity']:,.2f} USD から {self.lim.max_drawdown:.0%} 以上の損失"
-                                f"（{basis}で {-lost:+,.2f} USD）。見直すまで止めます")
+                                f"（{basis}で {-lost:+,.2f} USD）。第{self.st['period_no']}期はここで終わり。"
+                                "社長が新しい運用期間を承認するまで再開しません", tag=DRAWDOWN)
         if self.st["unknown_fill"]:
             self.st["unknown_fill"] = False
             self._save()
@@ -824,6 +985,32 @@ class SafetyGuard:
     def status(self):
         return {"mode": self.kill_mode(), "limits": asdict(self.lim), **self.st}
 
+    def summary(self):
+        """毎日の要約（GitHub の Issue に書いて、社長にメールで届ける）。秘密の値は入れない"""
+        st = self.st
+        seen = st.get("last_seen") or {}
+        tp = seen.get("tp")
+        start = st.get("start_equity")
+        first = st.get("first_equity") or start
+        life = st.get("life_pnl_before", 0.0) + (tp or 0.0)
+        halts = st.get("halts") or []
+        rows = [
+            f"- 状態: {'止まっている' if halts else '動いている'}（{self.kill_mode()}）",
+            f"- 運用期間: 第{st.get('period_no', 1)}期（始めの資金 {'未記録' if start is None else f'{start:,.2f} USD'}）",
+            f"- 今の資金: {seen.get('eq', '不明')} USD（{seen.get('at', '記録なし')} 時点）",
+            f"- 今の期間の取引の損益: {'不明' if tp is None else f'{tp:+,.2f} USD'}",
+            f"- 全期間の取引の損益: {life:+,.2f} USD（最初の資金 {'未記録' if first is None else f'{first:,.2f} USD'}）",
+            f"- 1回の損失の割合: 設定 {self.lim.risk:.2%}" + (f"・段階で {st['risk_cap']:.2%} に下げ済み" if st.get("risk_cap") else ""),
+            f"- 20%停止で終わった期間の連続: {st.get('dd_run', 0)} 回",
+            f"- 損失を数えられない状態: {'はい（新しく建てない）' if st.get('data_blind') else 'いいえ'}",
+        ]
+        for h in halts:
+            rows.append(f"- 停止: {h.get('reason')}（{h.get('at')}）")
+        for p in (st.get("periods") or [])[-3:]:
+            rows.append(f"- 第{p['no']}期: 損益 {p['pnl']:+,.2f} USD〔{p['basis']}〕、"
+                        f"{'20%停止で終了' if p['dd_hit'] else '社長の承認で終了'}（{p['end_at']}）")
+        return "\n".join(rows)
+
 
 # ================= 設定の検査 =================
 # 設定は「本社ページで社長が申請 → 秘書（Claude）が settings.json に書く」流れで変わる。
@@ -890,7 +1077,8 @@ def limits_from_settings(values, base=None):
 
 class ReadOnlyBroker:
     """読み取り専用の窓口。資金・ポジション・注文を見るだけ。注文の操作は PermissionError"""
-    _ALLOWED = ("equity", "available", "position", "liquidation_px", "open_orders_std", "open_orders", "trading_pnl")
+    _ALLOWED = ("equity", "available", "position", "liquidation_px", "open_orders_std", "open_orders", "trading_pnl",
+                "net_flows")
 
     def __init__(self, broker):
         object.__setattr__(self, "_b", broker)
@@ -956,14 +1144,25 @@ def _recover_from_log(path):
             elif r.get("msg", "").startswith("始めた時の資金を記録し直します"):
                 got.pop("start_equity", None)
                 got.pop("start_ms", None)
+        snap = r.get("period")
+        if isinstance(snap, dict):
+            got.update({k: v for k, v in snap.items() if v is not None or k in ("pending_period", "risk_cap")})
+        for k in ("first_equity", "risk_cap", "pending_period"):
+            if k in r:
+                got[k] = r[k]
         if r.get("halt"):
             halts.append(r["halt"])
+            if r["halt"].get("tag") == DRAWDOWN:
+                got["period_dd_hit"] = True
         elif r.get("kind") == "stop" and r.get("msg", "").startswith("緊急停止: "):
             m = re.match(r"緊急停止: (新規停止|全部決済)（(.*)）$", r["msg"])
             halts.append({"mode": HALT_NEW if not m or m.group(1) == "新規停止" else FLATTEN,
                           "reason": m.group(2) if m else r["msg"], "at": r.get("t")})
         if r.get("resumed") or (r.get("kind") == "action" and "停止を解除しました" in r.get("msg", "")):
-            halts = []
+            halts = list(r.get("kept") or [])
+        if r.get("closed_period"):   # 新しい運用期間が始まった: 20%停止は外れた
+            halts = [h for h in halts if h.get("tag") != DRAWDOWN]
+            got["period_dd_hit"] = False
         if r.get("rest_until"):
             got["rest_until"] = r["rest_until"]
     if halts:
@@ -1042,6 +1241,9 @@ def main():
         r = heartbeat_status(st, int(time.time() * 1000), float(sys.argv[2]) if len(sys.argv) > 2 else HEARTBEAT_GAP_MIN)
         print(json.dumps(r, ensure_ascii=False, indent=1))
         raise SystemExit(0 if r["ok"] else 1)
+    if cmd == "summary":
+        print(g.summary())
+        return
     if cmd == "log":
         n = int(sys.argv[2]) if len(sys.argv) > 2 else 20
         if os.path.exists(g.log_path):
@@ -1060,10 +1262,16 @@ def main():
     elif cmd == "flatten":
         g.halt(FLATTEN, why + "（次の見回りで全部決済）")
     elif cmd == "rebase":
-        # 入金・出金したあとに、始めた時の資金を記録し直す（次の見回りで今の資金を記録する）
-        g.st["start_equity"] = None
-        g._save()
-        g._log("action", "始めた時の資金を記録し直します（次の見回りで今の資金を記録）")
+        # 廃止: 始めた時の資金を記録し直すと、それまでの損失が消えてしまうため
+        print("rebase は廃止しました（過去の損失を消さないため）。入金・出金は損失の計算から自動で除かれます。"
+              "基準を新しくしたいときは、新しい運用期間（new-period）を社長が承認してください")
+        raise SystemExit(1)
+    elif cmd == "new-period":
+        args = [a for a in sys.argv[2:] if a != "--reverified"]
+        ok, msg = g.request_new_period(" ".join(args), reverified="--reverified" in sys.argv[2:])
+        print(msg)
+        if not ok:
+            raise SystemExit(1)
     elif cmd == "resume":
         g.resume()
     print(json.dumps(g.status(), ensure_ascii=False, indent=1))

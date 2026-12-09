@@ -1,5 +1,6 @@
 # テストネットでの動作確認（社長が承認して、手で1回だけ実行する）。本番には出さない。
 # ボット（bot.yml）・緊急ボタン（safety.yml）とは同時に動かない。ボットの状態ファイルには触らない。
+# 社長が GitHub の画面で承認してから動く（Environment「owner-approval」）。承認を待つ間はボットの順番を止めない。
 name: testnet-check
 on:
   workflow_dispatch:
@@ -7,16 +8,23 @@ on:
       confirm:
         description: "テストネットで最小の注文（約12 USD）を出して確かめます。よければ testnet と入力"
         required: true
-concurrency:
-  group: karakkaze-state
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
-  check:
+  approval:
     if: github.actor == github.repository_owner && inputs.confirm == 'testnet'
     runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: owner-approval
+    steps:
+      - run: echo "承認されました"
+  check:
+    needs: approval
+    runs-on: ubuntu-latest
     timeout-minutes: 8
+    concurrency:
+      group: karakkaze-state
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

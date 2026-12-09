@@ -209,6 +209,37 @@ class HLBroker(Gated):
             raise ValueError(f"取引の損益が数字でない（{total}）")
         return total
 
+    def net_flows(self, since_ms):
+        """since_ms から今までの、先物の口座への入金 − 出金（USD）。取引の損益が取れないときの代わりに使う。
+        数え方の分からない記録があれば例外（分からないまま判断しない。安全管理部は新しく建てるのを止める）。
+        入ってくる額は正確に数え、出ていく額の手数料は数えない（数え違えても損失が大きく見える側にする）"""
+        now = int(time.time() * 1000)
+        recs = _all_since(lambda t: self.info.user_non_funding_ledger_updates(self.addr, t, now), since_ms,
+                          key=lambda r: (r["time"], r.get("hash"), json.dumps(r.get("delta"), sort_keys=True)))
+        me = self.addr.lower()
+        total = 0.0
+        for r in recs:
+            d = r["delta"]
+            kind = d.get("type")
+            if kind == "deposit":
+                total += float(d["usdc"])
+            elif kind == "withdraw":
+                total -= float(d["usdc"])
+            elif kind == "accountClassTransfer":       # 現物の口座 ⇄ 先物の口座
+                total += float(d["usdc"]) if d["toPerp"] else -float(d["usdc"])
+            elif kind in ("internalTransfer", "subAccountTransfer"):
+                if str(d.get("destination", "")).lower() == me:
+                    total += float(d["usdc"])
+                elif str(d.get("user", "")).lower() == me:
+                    total -= float(d["usdc"])
+                else:
+                    raise ValueError(f"誰の送金か分からない記録: {kind}")
+            else:
+                raise ValueError(f"数え方の分からない入出金の記録: {kind}")
+        if not math.isfinite(total):
+            raise ValueError(f"入出金が数字でない（{total}）")
+        return total
+
     @guarded
     def cancel_all(self):
         for o in self.open_orders():
@@ -263,6 +294,7 @@ class PaperBroker(Gated):
         self.orders = []  # dict(kind=sl/tp, px)
         self.fills = []
         self.pnl_log = []   # [時刻, 取引の損益]（手数料はマイナス）。入金・出金はここに入らない
+        self.flow_log = []  # [時刻, 入金（プラス）・出金（マイナス）]
         self.lev = 10
         self.maint = 0.0125  # 維持証拠金率（BTC は最大40倍 → 1/80）
 
@@ -336,9 +368,14 @@ class PaperBroker(Gated):
     def deposit(self, usd):
         """入金（マイナスなら出金）。ペーパー取引とテストのため"""
         self.cash += usd
+        self.flow_log.append([self.m.now_ms(), usd])
+
+    def net_flows(self, since_ms):
+        """since_ms から今までの入金 − 出金（USD）"""
+        return sum(v for t, v in self.flow_log if t >= since_ms)
 
     # GitHub では毎回起動し直すので、ペーパー取引の口座をファイルに保存する
-    _KEEP = ("cash", "sz", "entry", "orders", "lev", "pnl_log")
+    _KEEP = ("cash", "sz", "entry", "orders", "lev", "pnl_log", "flow_log")
 
     def save(self, path):
         with open(path, "w") as f:

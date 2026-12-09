@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  issues: write         # 毎日の要約を Issue に書く（社長にメールで届く）
 concurrency:            # 緊急ボタン（safety.yml）と同時に動かない
   group: karakkaze-state
   cancel-in-progress: false
@@ -46,4 +47,11 @@ jobs:
       - name: 状態を保存
         if: always()
         run: scripts/state.sh push
+      - name: 1日1回の写しと要約（失敗してもボットには影響しない）
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: scripts/backup.sh
 

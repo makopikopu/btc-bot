@@ -1,5 +1,13 @@
 # 緊急ボタン。本社ページのボタンから開いて「Run workflow」で実行する。
 # 実行できるのはリポジトリの持ち主（社長）だけ。AI や他の人が押しても何もしない。
+#
+# 止める側（stop・flatten）と確かめる側（status・drill）は、押したらすぐ動く。
+# 再開する側（resume・new-period）と init は、社長が GitHub の画面で承認してから動く
+# （Environment「owner-approval」の承認）。5分おきの起動に使う鍵が漏れても、勝手に再開できないようにするため。
+#   resume      停止を解除する（20%停止は外れない）。確認の欄に resume と入力
+#   new-period  新しい運用期間を始める（20%停止はこれでだけ外れる）。確認の欄に new-period と入力し、理由を書く。
+#               20%停止が2期間続いた後は「戦略の再検証が済んだ」にチェックが無いと断る
+# rebase は廃止した（過去の損失を消さないため）。
 name: safety
 on:
   workflow_dispatch:
@@ -8,21 +16,31 @@ on:
         description: "何をするか"
         required: true
         type: choice
-        options: [stop, flatten, resume, drill, rebase, status, init]
+        options: [stop, flatten, status, drill, resume, new-period, init]
       reason:
-        description: "理由（記録に残ります）"
+        description: "理由（記録に残ります。new-period では必須）"
         required: false
         default: "社長がボタンで操作"
+      confirm:
+        description: "resume・new-period のときは、同じ言葉（resume / new-period）を入力"
+        required: false
+        default: ""
+      reverified:
+        description: "戦略の再検証が済んだ（20%停止が2期間続いた後の new-period で必要）"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: write
-concurrency:
-  group: karakkaze-state
-  cancel-in-progress: false
 jobs:
-  act:
-    if: github.actor == github.repository_owner
+  # ---- すぐ動く（止める・確かめる） ----
+  quick:
+    if: github.actor == github.repository_owner && contains(fromJSON('["stop","flatten","status","drill"]'), inputs.action)
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    concurrency:            # ボット（bot.yml）と同時に動かない
+      group: karakkaze-state
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,12 +63,65 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           OWNER_ALLOW_LIVE: ${{ vars.OWNER_ALLOW_LIVE }}
           BOT_NETWORK: ${{ vars.BOT_NETWORK }}
+        run: scripts/audit_now.sh
+      - name: 状態を保存
+        if: always()
+        run: scripts/state.sh push
+
+  # ---- 社長の承認を待つ（再開する側）。承認を待つ間は、ボットの順番を止めない ----
+  approval:
+    if: github.actor == github.repository_owner && contains(fromJSON('["resume","new-period","init"]'), inputs.action)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: owner-approval
+    steps:
+      - name: 確認の言葉
+        env:
+          ACTION: ${{ inputs.action }}
+          CONFIRM: ${{ inputs.confirm }}
         run: |
-          NET=$(printf '%s' "${BOT_NETWORK}" | tr -d '[:space:]')  # 貼り付けで入った改行・空白を取る
-          NET=${NET:-paper}
-          echo "{\"network\": \"$NET\", \"require_state\": true, \"settings_path\": \"settings.json\"}" > config.json
-          if [ "$NET" = "paper" ]; then python bot.py --audit-only --state state
-          else python bot.py --audit-only --live --state state; fi
+          if [ "$ACTION" != "init" ] && [ "$CONFIRM" != "$ACTION" ]; then
+            echo "確認の欄に「$ACTION」と入力してください（押し間違いを防ぐため）"; exit 1
+          fi
+          echo "承認されました: $ACTION"
+
+  act:
+    needs: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: karakkaze-state
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: scripts/state.sh pull
+      - name: 安全管理部へ
+        env:
+          ACTION: ${{ inputs.action }}
+          REASON: ${{ inputs.reason }}
+          REVERIFIED: ${{ inputs.reverified }}
+          SAFETY_STATE_DIR: state
+        run: |
+          if [ "$ACTION" = "new-period" ]; then
+            if [ "$REVERIFIED" = "true" ]; then python safety.py new-period "$REASON" --reverified
+            else python safety.py new-period "$REASON"; fi
+          else
+            python safety.py "$ACTION" "$REASON"
+          fi
+      - name: すぐに見回り（新しい運用期間はここで始まる）
+        if: inputs.action == 'new-period'
+        env:
+          HL_SECRET_KEY: ${{ secrets.HL_SECRET_KEY }}
+          HL_ACCOUNT_ADDRESS: ${{ secrets.HL_ACCOUNT_ADDRESS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          OWNER_ALLOW_LIVE: ${{ vars.OWNER_ALLOW_LIVE }}
+          BOT_NETWORK: ${{ vars.BOT_NETWORK }}
+        run: scripts/audit_now.sh
       - name: 状態を保存
         if: always()
         run: scripts/state.sh push
