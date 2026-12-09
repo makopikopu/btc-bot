@@ -1739,6 +1739,55 @@ def 毎日の要約に前の日の取引が載る():
     m.t += 25 * HOUR
     assert "建てた:" not in g.summary(), "24時間より前の出来事は載せない"
 
+
+@case
+def 損切りの設定価格と実際の約定価格の差を記録する():
+    m, b, g, _ = started()
+    m.t += 11 * 60_000
+    assert open_ok(g, intent="S1")
+    sl = g.st["plan"]["sl"]
+    m.px = sl - 100              # 窓を開けて損切りを飛び越えた
+    b.check(low=sl - 100)
+    m.px = 50000
+    g.audit()
+    rec = [r for r in read_log(g) if r.get("fill")]
+    assert rec, "記録が無い"
+    f = rec[-1]["fill"]
+    assert f["sl_px"] == sl and f["fill_px"] < sl and f["slip_pct"] > 0
+    assert "決済の約定" in g.summary()
+
+
+@case
+def 約定価格が読めなくても決済の記録と連敗は続く():
+    m, b, g, _ = started()
+    m.t += 11 * 60_000
+    assert open_ok(g, intent="S2")
+    b.last_close_fill = broken
+    m.px = 48000
+    b.check()
+    m.px = 50000
+    g.audit()
+    assert g.st["plan"] is None and g.st["loss_run"] == 1 and g.kill_mode() == NORMAL
+
+
+@case
+def HyperLiquidの決済の約定価格を読む():
+    from exchange import HLBroker
+    hb = HLBroker.__new__(HLBroker)
+    hb.addr, hb.coin = "0xme", "BTC"
+    fills = [{"time": 10, "tid": 1, "coin": "BTC", "dir": "Open Long", "px": "50000", "sz": "0.01"},
+             {"time": 20, "tid": 2, "coin": "BTC", "dir": "Close Long", "px": "48900", "sz": "0.004"},
+             {"time": 21, "tid": 3, "coin": "BTC", "dir": "Close Long", "px": "48800", "sz": "0.006"},
+             {"time": 22, "tid": 4, "coin": "ETH", "dir": "Close Long", "px": "1", "sz": "1"}]
+
+    class Info:
+        def user_fills_by_time(self, addr, t, now):
+            return [f for f in fills if f["time"] >= t]
+    hb.info = Info()
+    px, at = hb.last_close_fill(0)
+    assert abs(px - 48840) < 1e-6 and at == 21
+    assert hb.last_close_fill(30) is None
+
 if __name__ == "__main__":
     bad = 0
     for f in CASES:

@@ -575,7 +575,8 @@ class SafetyGuard:
         sl = fill * (1 - side * stop_pct)
         tp = fill * (1 + side * stop_pct * rr) if rr else None   # rr が無い → 利確なし（損切りを追いかける）
         self.st["plan"] = {"side": side, "entry": fill, "sz": filled, "sl": sl, "tp": tp, "lev": lev,
-                           "eq_before": self._eq_before, "tpnl_before": self._tpnl_before}
+                           "eq_before": self._eq_before, "tpnl_before": self._tpnl_before,
+                           "opened_ms": self.now_ms()}
         self._save()
         if not self._place_exits_or_flatten(side, filled, sl, tp):
             return None
@@ -695,6 +696,7 @@ class SafetyGuard:
                 self.st["loss_run"] = self.st.get("loss_run", 0) + 1 if pnl < 0 else 0
                 self._log("info", f"決済: 損益 {pnl:+.2f} USD（{why}）。続けて負けた回数 {self.st['loss_run']}",
                           pnl=round(pnl, 4))
+                self._log_stop_slip(plan, why)
                 if self.st["loss_run"] >= self.lim.loss_run_rest:
                     until = _next_morning(datetime.fromtimestamp(self.now_ms() / 1000, JST))
                     self.st.update(rest_until=int(until.timestamp() * 1000), loss_run=0)
@@ -702,6 +704,25 @@ class SafetyGuard:
                     self._log("stop", f"{self.lim.loss_run_rest}連敗したので、{until:%m/%d %H:%M} まで新しく建てません",
                               rest_until=self.st["rest_until"])
         self._save()
+
+    def _log_stop_slip(self, plan, why):
+        """損切りの設定価格と、実際の決済の約定価格の差を記録する（記録だけ。判断には使わない。
+        読めなくても何も止めない）"""
+        try:
+            since = plan.get("opened_ms") or self.now_ms() - 7 * 86_400_000
+            got = self.b.last_close_fill(since) if hasattr(self.b, "last_close_fill") else None
+            if not got:
+                return
+            px, at = got
+            side, sl = plan["side"], plan["sl"]
+            slip = (sl - px) * side / sl            # プラスなら、損切りの値より悪い値で約定した
+            self._log("info", f"決済の約定: {px:,.1f}（損切りの設定 {sl:,.1f}、差 {slip:+.3%}"
+                              f"{'・損切りより悪い' if slip > 0 else ''}）",
+                      fill={"sl_px": sl, "fill_px": round(px, 2), "slip_pct": round(slip * 100, 4),
+                            "slip_usd": round((sl - px) * side * plan["sz"], 4), "side": side,
+                            "sz": plan["sz"], "at": at, "why": why})
+        except Exception as e:
+            self._log("info", f"決済の約定価格を読めませんでした（記録だけなので続けます）: {e}")
 
     # ================= 毎回の見回り =================
     def audit(self):
@@ -1023,7 +1044,7 @@ class SafetyGuard:
         return "\n".join(rows)
 
     # 要約に載せる出来事（建てた・損切りを動かした・決済・停止・警告など）。許可の記録や生存の記録は載せない
-    _EVENT_HEADS = ("建てた:", "損切りを動かしました", "決済:", "全部決済", "緊急停止", "建てるのを止めました",
+    _EVENT_HEADS = ("建てた:", "損切りを動かしました", "決済:", "決済の約定", "全部決済", "緊急停止", "建てるのを止めました",
                     "連敗", "今日の損失", "日付が変わったので再開", "第", "決済できません", "決済に失敗")
 
     def _recent_events(self, since_hours=24, limit=20):
@@ -1122,7 +1143,7 @@ def limits_from_settings(values, base=None):
 class ReadOnlyBroker:
     """読み取り専用の窓口。資金・ポジション・注文を見るだけ。注文の操作は PermissionError"""
     _ALLOWED = ("equity", "available", "position", "liquidation_px", "open_orders_std", "open_orders", "trading_pnl",
-                "net_flows")
+                "net_flows", "last_close_fill")
 
     def __init__(self, broker):
         object.__setattr__(self, "_b", broker)

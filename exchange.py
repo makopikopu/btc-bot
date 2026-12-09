@@ -209,6 +209,19 @@ class HLBroker(Gated):
             raise ValueError(f"取引の損益が数字でない（{total}）")
         return total
 
+    def last_close_fill(self, since_ms):
+        """since_ms から後の、決済の約定（BTC）の平均価格と最後の時刻。無ければ None。
+        損切りの設定価格と実際の約定価格の差を記録するために使う（読むだけ）"""
+        now = int(time.time() * 1000)
+        fills = _all_since(lambda t: self.info.user_fills_by_time(self.addr, t, now), since_ms,
+                           key=lambda f: f["tid"])
+        close = [f for f in fills if f.get("coin") == self.coin and str(f.get("dir", "")).startswith("Close")]
+        if not close:
+            return None
+        sz = sum(float(f["sz"]) for f in close)
+        px = sum(float(f["px"]) * float(f["sz"]) for f in close) / sz if sz else float(close[-1]["px"])
+        return px, max(int(f["time"]) for f in close)
+
     def net_flows(self, since_ms):
         """since_ms から今までの、先物の口座への入金 − 出金（USD）。取引の損益が取れないときの代わりに使う。
         数え方の分からない記録があれば例外（分からないまま判断しない。安全管理部は新しく建てるのを止める）。
@@ -369,6 +382,11 @@ class PaperBroker(Gated):
         """入金（マイナスなら出金）。ペーパー取引とテストのため"""
         self.cash += usd
         self.flow_log.append([self.m.now_ms(), usd])
+
+    def last_close_fill(self, since_ms):
+        """since_ms から後の、最後の決済の約定価格と時刻。無ければ None"""
+        close = [f for f in self.fills if f["kind"] != "open" and f["t"] >= since_ms]
+        return (close[-1]["px"], close[-1]["t"]) if close else None
 
     def net_flows(self, since_ms):
         """since_ms から今までの入金 − 出金（USD）"""
