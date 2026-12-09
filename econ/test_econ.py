@@ -51,7 +51,10 @@ END:VEVENT
 END:VCALENDAR
 """
 
-BOJ_HTML = "<td>2026年12月17日（木）・18日（金）</td><td>2027年1月21日（木）・22日（金）</td>"
+BOJ_HTML = """<li><a href="#p2026">2026年</a></li>
+<h2 id="p2026">2026年</h2><table><tr><td>12月17日（木）・<br>18日（金）<br><a href="x">結果</a></td><td>12月26日（土）</td></tr>
+<tr><td>12月30日（水）・1月1日（金）</td></tr></table>
+<h2 id="p2027">2027年</h2><table><tr><td>１月21日（木）・22日（金）</td></tr></table>"""
 
 
 def jst(e):
@@ -74,6 +77,11 @@ check([(e["name"], jst(e).strftime("%m/%d %H:%M")) for e in b] ==
       [("CPI（消費者物価指数）", "12/10 22:30"), ("雇用統計", "12/04 22:30")], f"BLS: {b}")
 g = econ.parse_ics(ICS, econ.BEA_MAP, "bea")
 check([e["name"] for e in g] == ["GDP"] and jst(g[0]).strftime("%H:%M") == "22:30", f"BEA GDP: {g}")
+BEA_CRLF = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Gross Domestic Product\\, 4th Quarter and Year 2024 (Advance Estima\r\n te)\r\n"
+            "DTSTART;VALUE=DATE-TIME:20250130T133000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nSUMMARY:Personal Income and Outlays\\, December 2024\r\n"
+            "DTSTART;VALUE=DATE-TIME:20250131T133000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+g2 = econ.parse_ics(BEA_CRLF, econ.BEA_MAP, "bea")
+check([(e["name"], jst(e).strftime("%m/%d %H:%M")) for e in g2] == [("GDP", "01/30 22:30"), ("PCE（個人消費支出・物価）", "01/31 22:30")], f"BEA（改行がCRLF）: {g2}")
 
 # --- 決まりの計算
 r = econ.rule_events(date(2026, 11, 1), date(2026, 12, 31))
@@ -85,7 +93,7 @@ check(("ISM 非製造業（サービス業）景況指数", "12/04 00:00") in is
 
 # --- 日銀
 j = econ.parse_boj(BOJ_HTML)
-check([jst(e).strftime("%Y/%m/%d") for e in j] == ["2026/12/18", "2027/01/22"], f"日銀: {j}")
+check([jst(e).strftime("%Y/%m/%d") for e in j] == ["2026/12/18", "2027/01/01", "2027/01/22"], f"日銀: {j}")
 check(all(e["time_approx"] for e in j), "日銀は時刻が決まっていない印")
 
 # --- 集め直し（1つ取れなくても前の予定を残す）

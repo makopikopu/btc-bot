@@ -113,7 +113,8 @@ def parse_fomc(html):
 
 
 def _ics_events(text):
-    text = re.sub(r"\r?\n[ \t]", "", text)   # 折り返しを戻す
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"\n[ \t]", "", text)   # 折り返しを戻す
     for block in re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", text, re.S):
         summ = re.search(r"^SUMMARY[^:]*:(.*)$", block, re.M)
         start = re.search(r"^DTSTART([^:]*):(\d{8}(?:T\d{4,6}Z?)?)$", block, re.M)
@@ -198,20 +199,27 @@ def rule_events(start, end):
 
 
 def parse_boj(html):
-    """日本銀行の会合予定のページ。結果の発表は会合の最終日の昼ごろ（時刻は決まっていない）"""
+    """日本銀行の会合予定のページ。年ごとの見出し（id="p2026"）の下の表に「1月22日（木）・23日（金）」の形で並ぶ。
+    結果の発表は会合の最終日の昼ごろ（時刻は決まっていない）"""
     out = []
-    text = re.sub(r"<[^>]+>", " ", html)
-    text = text.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
-    for m in re.finditer(r"(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日\s*（.）\s*[、,・～〜]\s*(?:(\d{1,2})月\s*)?(\d{1,2})日", text):
-        y, mo, d1, mo2, d2 = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5))
-        mo_last = int(mo2) if mo2 else (mo + 1 if d2 < d1 else mo)
-        y_last = y + 1 if mo_last == 13 or (mo_last < mo) else y
-        mo_last = 1 if mo_last == 13 else mo_last
-        try:
-            at = datetime(y_last, mo_last, d2, 12, 0, tzinfo=JST)
-        except ValueError:
-            continue
-        out.append(ev(at, "日銀 金融政策決定会合の結果", "高", "boj", approx=True, country="日本"))
+    html = html.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    parts = re.split(r'<h2[^>]*id="p(\d{4})"[^>]*>', html)
+    for k in range(1, len(parts) - 1, 2):
+        year = int(parts[k])
+        text = re.sub(r"\s+", "", re.sub(r"<[^>]+>", " ", parts[k + 1]))
+        seen = set()
+        for m in re.finditer(r"(\d{1,2})月(\d{1,2})日[（(].[）)][・、～〜\-]+(?:(\d{1,2})月)?(\d{1,2})日[（(].[）)]", text):
+            mo, d1, mo2, d2 = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4))
+            mo_last = int(mo2) if mo2 else (mo % 12 + 1 if d2 < d1 else mo)
+            y_last = year + 1 if mo_last < mo else year
+            try:
+                at = datetime(y_last, mo_last, d2, 12, 0, tzinfo=JST)
+            except ValueError:
+                continue
+            if at in seen:
+                continue
+            seen.add(at)
+            out.append(ev(at, "日銀 金融政策決定会合の結果", "高", "boj", approx=True, country="日本"))
     return out
 
 
