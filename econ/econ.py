@@ -670,6 +670,13 @@ def update(data_dir, botlog=None, now=None, fetch=http_get, candles_fn=hl_candle
     p = lambda n: os.path.join(data_dir, n)
     events, status = collect(load(p("events.json"), {}).get("events", []), now, fetch)
     reactions = load(p("reactions.json"), {}).get("reactions", {})
+    for r in reactions.values():     # 基準価格を記録する前に計算した分にも書き足す（値は計算に使ったものと同じ）
+        if r.get("price_at") is not None and "base_price" not in r:
+            step = int(str(r.get("interval", "1m")).rstrip("m") or 1)
+            r.update(interval=r.get("interval", "1m"), base_price=r["price_at"],
+                     base_candle_t=r["at_ms"] - r["at_ms"] % (step * 60_000),
+                     base_desc=f"発表の時刻を含む{step}分足の始値（HyperLiquid BTC 先物）。発表前30分は、その30分前の足の始値と比べる",
+                     price_source="HyperLiquid BTC perp candleSnapshot")
     status["reactions_errors"] = update_reactions(events, reactions, int(now.timestamp() * 1000), candles_fn)
     lines = []
     if botlog and os.path.exists(botlog):
