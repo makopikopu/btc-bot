@@ -224,6 +224,17 @@ SOURCES = {
 BEA_ALT = ("https://www.bea.gov/news/schedule/ics/online-calendar-subscription.ics",)
 
 
+def _excerpt(text, n=700):
+    """読めなかったページの形を後で確かめるための、短い抜き出し（公開のページなので秘密は無い）"""
+    for key in ("BEGIN:VEVENT", "2026年", "2027年", "2026", "<body"):
+        i = text.find(key)
+        if i >= 0:
+            break
+    else:
+        i = 0
+    return re.sub(r"\s+", " ", text[max(0, i - 100):i + n])
+
+
 def collect(old_events, now, fetch=http_get):
     """予定を集め直す。取れなかった発表元は、前の予定をそのまま残す。(予定, 発表元ごとの結果)"""
     lo, hi = now - timedelta(days=KEEP_PAST_DAYS), now + timedelta(days=KEEP_AHEAD_DAYS)
@@ -233,14 +244,15 @@ def collect(old_events, now, fetch=http_get):
         err = None
         for u in urls:
             try:
-                got = parse(fetch(u))
+                text = fetch(u)
+                got = parse(text)
                 if not got:
-                    raise ValueError("予定が1件も読めない（ページの形が変わった可能性）")
+                    raise ValueError("予定が1件も読めない（ページの形が変わった可能性）。読めた中身の一部: " + _excerpt(text))
                 fresh[key] = got
                 err = None
                 break
             except Exception as e:
-                err = f"{type(e).__name__}: {e}"[:200]
+                err = f"{type(e).__name__}: {e}"[:1000]
         status[key] = {"ok": err is None, "error": err, "at": now.astimezone(JST).isoformat(timespec="minutes")}
     fresh["rule"] = rule_events(lo.astimezone(ET).date(), hi.astimezone(ET).date())
     status["rule"] = {"ok": True, "error": None, "at": now.astimezone(JST).isoformat(timespec="minutes")}
