@@ -15,6 +15,16 @@
  "day_start_tpnl": null,
  "loss_run": 0,
  "rest_until": 0,
+ "period_no": 1,
+ "periods": [],
+ "period_dd_hit": false,
+ "dd_run": 0,
+ "pending_period": null,
+ "first_equity": 999.0,
+ "life_pnl_before": 0.0,
+ "risk_cap": null,
+ "data_blind": false,
+ "last_seen": null,
  "settings": {
   "risk_pct": 1,
   "capital_cap_jpy": 20000,
@@ -32,7 +42,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796775363037,
+ "heartbeat": 1796775669225,
  "cool_until": 1796763943783,
  "start_tpnl_offset": 0.0
 }
