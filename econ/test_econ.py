@@ -325,6 +325,15 @@ pe["forecast"] = "7.1"
 fx, pr = econ.check(hand_b, hand_a, t1)
 check(not pr and next(e for e in fx["events"] if e["name"].startswith("JOLTS"))["forecast_history"][0]["value"] == "7.1", f"手で書いた最初の予想も履歴に入る: {pr}")
 
+# 履歴を作る前に記録した予想（forecast_at が無い）も、更新のときに先頭に入る
+legacy = {"events": [dict(econ.ev(datetime(2026, 12, 10, 8, 30, tzinfo=econ.ET), "CPI（消費者物価指数）", "高", "search_bls"), forecast="+3.7",
+                          sources_schedule=[{"name": "BLS", "url": "https://www.bls.gov/schedule/"}])]}
+lb = json.loads(json.dumps(legacy))
+econ.forecast_update(legacy, legacy["events"][0]["id"], "+3.6", t1)
+lh = legacy["events"][0]["forecast_history"]
+check([h["value"] for h in lh] == ["+3.7", "+3.6"] and legacy["events"][0]["forecast"] == "+3.7", f"前の予想を先頭に: {lh}")
+check(not econ.check(lb, legacy, t1)[1], f"それも check を通る: {econ.check(lb, legacy, t1)[1]}")
+
 # --- ボットから独立していること
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "econ.py"), encoding="utf-8").read()
 for mod in ("bot", "safety", "strategy", "exchange", "hyperliquid"):

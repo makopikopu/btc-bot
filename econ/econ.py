@@ -554,6 +554,8 @@ def forecast_update(doc, event_id, value, now, src_name=None, src_url=None):
     if src_url and not src_url.startswith("https://"):
         raise ValueError("出典は https のURL")
     hist = e.setdefault("forecast_history", [])
+    if not hist and e.get("forecast") is not None:    # 履歴を作る前に記録した最初の予想を、先頭に入れる
+        hist.append({"value": e["forecast"], "at": e.get("forecast_at"), "sources": e.get("sources") or [], "first": True})
     if hist and hist[-1]["value"] == value:
         return "前回と同じ予想なので、足しませんでした"
     stamp = now.astimezone(JST).isoformat(timespec="minutes")
@@ -620,7 +622,9 @@ def check(before, after, now):
         hb, ha = b.get("forecast_history") or [], a.get("forecast_history") or []
         if ha[:len(hb)] != hb:
             probs.append(f"{i}: 予想の履歴は足すだけ（前の記録は変えない・消さない）")
-        for h in ha[len(hb):]:
+        for n, h in enumerate(ha[len(hb):], start=len(hb)):
+            if n == 0 and isinstance(h, dict) and h.get("first") and h.get("value") == b.get("forecast") and h.get("at") == b.get("forecast_at"):
+                continue     # 最初の予想を履歴の先頭に写しただけ
             if not (isinstance(h, dict) and isinstance(h.get("value"), str) and h.get("at")):
                 probs.append(f"{i}: 予想の履歴は forecast-update で足す")
                 continue
