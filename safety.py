@@ -988,7 +988,7 @@ class SafetyGuard:
     def status(self):
         return {"mode": self.kill_mode(), "limits": asdict(self.lim), **self.st}
 
-    def summary(self):
+    def summary(self, since_hours=24):
         """毎日の要約（GitHub の Issue に書いて、社長にメールで届ける）。秘密の値は入れない"""
         st = self.st
         seen = st.get("last_seen") or {}
@@ -1000,7 +1000,8 @@ class SafetyGuard:
         rows = [
             f"- 状態: {'止まっている' if halts else '動いている'}（{self.kill_mode()}）",
             f"- 運用期間: 第{st.get('period_no', 1)}期（始めの資金 {'未記録' if start is None else f'{start:,.2f} USD'}）",
-            f"- 今の資金: {seen.get('eq', '不明')} USD（{seen.get('at', '記録なし')} 時点）",
+            f"- 今の資金: {'不明' if seen.get('eq') is None else format(seen['eq'], ',.2f') + ' USD'}"
+            f"（{(seen.get('at') or '記録なし')[:16].replace('T', ' ')} 時点）",
             f"- 今の期間の取引の損益: {'不明' if tp is None else f'{tp:+,.2f} USD'}",
             f"- 全期間の取引の損益: {life:+,.2f} USD（最初の資金 {'未記録' if first is None else f'{first:,.2f} USD'}）",
             f"- 1回の損失の割合: 設定 {self.lim.risk:.2%}" + (f"・段階で {st['risk_cap']:.2%} に下げ済み" if st.get("risk_cap") else ""),
@@ -1012,7 +1013,47 @@ class SafetyGuard:
         for p in (st.get("periods") or [])[-3:]:
             rows.append(f"- 第{p['no']}期: 損益 {p['pnl']:+,.2f} USD〔{p['basis']}〕、"
                         f"{'20%停止で終了' if p['dd_hit'] else '社長の承認で終了'}（{p['end_at']}）")
+        plan = st.get("plan")
+        if plan:
+            rows.append(f"- 持っているポジション: {'ロング' if plan['side'] == 1 else 'ショート'} {plan['sz']} BTC"
+                        f" @ {plan['entry']:,.1f}、損切り {plan['sl']:,.1f}（{plan.get('lev')}倍）")
+        else:
+            rows.append("- 持っているポジション: なし")
+        rows += ["", f"**この{since_hours}時間の取引と出来事**"] + (self._recent_events(since_hours) or ["- なし"])
         return "\n".join(rows)
+
+    # 要約に載せる出来事（建てた・損切りを動かした・決済・停止・警告など）。許可の記録や生存の記録は載せない
+    _EVENT_HEADS = ("建てた:", "損切りを動かしました", "決済:", "全部決済", "緊急停止", "建てるのを止めました",
+                    "連敗", "今日の損失", "日付が変わったので再開", "第", "決済できません", "決済に失敗")
+
+    def _recent_events(self, since_hours=24, limit=20):
+        """監査記録から、直近 since_hours 時間の出来事を1行ずつ。同じ種類の警告が続いたら1行にまとめる"""
+        import re
+        since = datetime.fromtimestamp(self.now_ms() / 1000, JST) - timedelta(hours=since_hours)
+        out, last_key = [], None
+        try:
+            lines = open(self.log_path, encoding="utf-8").read().splitlines()
+        except OSError:
+            return out
+        for line in lines:
+            try:
+                r = json.loads(line)
+                t = datetime.fromisoformat(r["t"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            msg = r.get("msg", "")
+            if t < since or not (msg.startswith(self._EVENT_HEADS) or r.get("kind") in ("stop", "alert")):
+                continue
+            key = (r.get("kind"), re.sub(r"[\d,.:+-]+", "#", msg))
+            if key == last_key:
+                out[-1][1] += 1
+                continue
+            last_key = key
+            out.append([f"- {t:%m/%d %H:%M} {msg}", 1])
+        rows = [line + (f"（同じ知らせがほか {n - 1} 回）" if n > 1 else "") for line, n in out]
+        if len(rows) > limit:
+            rows = [f"- ほか {len(rows) - limit} 件（古い方は省略。全部は safety_log.jsonl）"] + rows[-limit:]
+        return rows
 
 
 # ================= 設定の検査 =================

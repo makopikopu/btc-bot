@@ -1714,6 +1714,31 @@ def 最後に見た資金がファイルに残り要約に出る():
     assert g2.st["last_seen"]["eq"] == 987.5 and abs(g2.st["last_seen"]["tp"] + 12.5) < 1e-9
     assert "987.5" in g2.summary() and "-12.50" in g2.summary()
 
+
+@case
+def 毎日の要約に前の日の取引が載る():
+    m, b, g, _ = started()
+    m.t += 11 * 60_000
+    assert open_ok(g, intent="T1")
+    s = g.summary()
+    assert "建てた: ロング" in s and "持っているポジション: ロング" in s
+    m.t += HOUR
+    m.px = 52000
+    g.move_stop(50500, 52000, why="直近10本の安値")
+    m.px = 50400
+    b.check()
+    m.px = 50000
+    g.audit()
+    s = g.summary()
+    assert "損切りを動かしました" in s and "決済: 損益" in s and "持っているポジション: なし" in s
+    assert "建てるのを許可" not in s, "許可の記録までは載せない"
+    for _ in range(5):
+        g._log("alert", f"テストの警告 {_ + 40} 回目")
+    s = g.summary()
+    assert s.count("テストの警告") == 1 and "ほか 4 回" in s, "同じ警告は1行にまとめる"
+    m.t += 25 * HOUR
+    assert "建てた:" not in g.summary(), "24時間より前の出来事は載せない"
+
 if __name__ == "__main__":
     bad = 0
     for f in CASES:
