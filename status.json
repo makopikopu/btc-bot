@@ -1,30 +1,30 @@
 {
- "updated": "2026-12-10T04:57+09:00",
+ "updated": "2026-12-10T04:58+09:00",
  "sources": {
   "fomc": {
    "ok": true,
    "error": null,
-   "at": "2026-12-10T04:57+09:00"
+   "at": "2026-12-10T04:58+09:00"
   },
   "bls": {
    "ok": false,
    "error": "HTTPError: HTTP Error 403: Forbidden",
-   "at": "2026-12-10T04:57+09:00"
+   "at": "2026-12-10T04:58+09:00"
   },
   "bea": {
    "ok": false,
-   "error": "ValueError: 予定が1件も読めない（ページの形が変わった可能性）",
-   "at": "2026-12-10T04:57+09:00"
+   "error": "ValueError: 予定が1件も読めない（ページの形が変わった可能性）。読めた中身の一部: R-CALNAME:BEA-Release-Calendar-Subscription TZID:America/New_York X-WR-TIMEZONE:America/New_York BEGIN:VEVENT SUMMARY:U.S. International Trade in Goods and Services\\, November 2024 DTSTART;VALUE=DATE-TIME:20250107T133000Z DURATION:PT30M DTSTAMP;VALUE=DATE-TIME:20250923T143030Z UID:0fa03438-49ca-472e-a96c-02e3c21ad4b7 SEQUENCE:0 DESCRIPTION:www.bea.gov END:VEVENT BEGIN:VEVENT SUMMARY:Gross Domestic Product\\, 4th Quarter and Year 2024 (Advance Estima te) DTSTART;VALUE=DATE-TIME:20250130T133000Z DURATION:PT30M DTSTAMP;VALUE=DATE-TIME:20250923T143030Z UID:2ec758be-402b-4164-9af0-55c3c0edb310 SEQUENCE:0 DESCRIPTION:www.bea.gov END:VEVENT BEGIN:VEVENT SUMMARY:Personal Income and Outlays\\, December 2024 DTSTART;VALUE=DATE-TIME:20250131T133000Z DURATION:PT30M DTSTAMP;VAL",
+   "at": "2026-12-10T04:58+09:00"
   },
   "boj": {
    "ok": false,
-   "error": "ValueError: 予定が1件も読めない（ページの形が変わった可能性）",
-   "at": "2026-12-10T04:57+09:00"
+   "error": "ValueError: 予定が1件も読めない（ページの形が変わった可能性）。読めた中身の一部: u/record_all/index.htm\">金融政策決定会合議事録 年別一覧</a></li> </ul> <ul class=\"page-link\"> <li><a href=\"#p2026\">2026年</a></li> <li><a href=\"#p2027\">2027年</a></li> <li><a href=\"#p01\">過去の金融政策決定会合の開催日等</a></li> <li><a href=\"#p02\">総裁定例記者会見動画</a></li> </ul> <p>金融政策決定会合の開催日程、金融市場調節方針に関する公表文、議事要旨、経済・物価情勢の展望（展望レポート）などを、一覧形式で掲載しています。</p><!-- [END] CONTENT_1 --><!-- [START] CONTENT_2 --><h2 id=\"p2026\">2026年</h2> <div class=\"tbl-box\"> <table> <caption class=\"non-caption\">表 2026年</caption> <thead> <tr> <th class=\"w20\" rowspan=\"2\" scope=\"col\">金融政策決定会合<br> 開催日および結果</th> <th colspan=\"3\" scope=\"col\">各資料の公表日</th> <th class=\"w20\" rowspan=\"2\" scope=\"col\">総裁定例記者会見</th> </tr> <tr> <th class=\"w20\" scope=\"col\">経済・物価情勢の展望<br> （基本的見解）</th> <th class=\"w20\" scope=\"col\">主な意見</th> <th class=\"w20\" scope=\"col\">議事要旨</th> </tr> </the",
+   "at": "2026-12-10T04:58+09:00"
   },
   "rule": {
    "ok": true,
    "error": null,
-   "at": "2026-12-10T04:57+09:00"
+   "at": "2026-12-10T04:58+09:00"
   },
   "reactions_errors": []
  }
