@@ -2,8 +2,19 @@
  "day": "2026-12-09",
  "day_start_eq": 999.0,
  "day_halted": false,
- "intents": [],
- "plan": null,
+ "intents": [
+  "L-50860.0-2026-12-09 08:00:00+00:00"
+ ],
+ "plan": {
+  "side": 1,
+  "entry": 50953.0,
+  "sz": 0.00378,
+  "sl": 48405.35,
+  "tp": null,
+  "lev": 5,
+  "eq_before": 998.96302,
+  "tpnl_before": -0.036965
+ },
  "level_changes": [],
  "unknown_fill": false,
  "halts": [],
@@ -27,7 +38,7 @@
  "last_seen": {
   "eq": 998.963,
   "tp": -0.037,
-  "at": "2026-12-10T00:56:12+09:00"
+  "at": "2026-12-10T01:01:15+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -46,7 +57,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796831771136,
+ "heartbeat": 1796832074591,
  "cool_until": 1796763943783,
  "start_tpnl_offset": 0.0
 }
