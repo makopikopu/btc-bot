@@ -18,5 +18,6 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python test_safety.py
+      - run: python econ/test_econ.py
       - run: python test_bot.py
       - run: python safety.py drill

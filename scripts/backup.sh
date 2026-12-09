@@ -19,6 +19,13 @@ rm -rf backup/state && mkdir -p backup/state
 find state -maxdepth 1 -type f ! -name .git -exec cp {} backup/state/ \;
 echo "$DAY" > backup/BACKUP_DAY
 SUMMARY=$(SAFETY_STATE_DIR=state python safety.py summary)
+# 今日・明日の重要な経済指標（情報部の econ-data ブランチ。取れなくても要約は出す）
+ECON=$( (git fetch -q --depth=1 origin econ-data:refs/remotes/origin/econ-data \
+         && mkdir -p "${RUNNER_TEMP:-/tmp}/econ" \
+         && git show origin/econ-data:events.json > "${RUNNER_TEMP:-/tmp}/econ/events.json" \
+         && python econ/econ.py upcoming --data "${RUNNER_TEMP:-/tmp}/econ") 2>/dev/null \
+       || echo "- 経済指標の予定を読めませんでした（ボットには影響ありません）")
+SUMMARY=$(printf '%s\n\n### 今日・明日の重要な経済指標（日本時間。表示だけで、売買は変えません）\n%s\n' "$SUMMARY" "$ECON")
 printf '%s\n' "$SUMMARY" > backup/SUMMARY.md
 
 # 要約を Issue に書く（Issue の番号は写しのブランチに覚えておく）

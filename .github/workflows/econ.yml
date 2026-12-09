@@ -1,0 +1,54 @@
+# 情報部の経済指標の記録。ボットとは別に、1時間に1回動く。
+#   予定（公式の発表元）・発表前後のBTCの値動き（HyperLiquid の公開価格、読むだけ）・発表の近くの取引を
+#   econ-data ブランチに書く。ボットの状態（bot-state）は読むだけで、書かない。
+#   ここが失敗しても、ボットの売買と安全管理部には影響しない（別のワークフロー・別のブランチ・鍵を使わない）。
+name: econ
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write       # econ-data ブランチに書くため
+concurrency:
+  group: karakkaze-econ  # ボットの karakkaze-state とは別。ボットを待たせない
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 経済指標の記録のテスト
+        run: python econ/test_econ.py
+      - name: 置き場とボットの記録（読むだけ）を取り出す
+        run: |
+          BR=econ-data
+          if git ls-remote --exit-code --heads origin "$BR" >/dev/null 2>&1; then
+            git fetch -q --depth=1 origin "$BR:refs/remotes/origin/$BR"
+            git worktree add -q -B "$BR" econdata "origin/$BR"
+          else
+            git worktree add -q --orphan -b "$BR" econdata
+          fi
+          if git fetch -q --depth=1 origin bot-state:refs/remotes/origin/bot-state 2>/dev/null; then
+            git show origin/bot-state:safety_log.jsonl > "$RUNNER_TEMP/botlog.jsonl" 2>/dev/null || true
+          fi
+      - name: 予定・値動き・取引の照らし合わせ
+        run: python econ/econ.py update --data econdata --botlog "$RUNNER_TEMP/botlog.jsonl"
+      - name: 保存
+        run: |
+          cd econdata
+          git config user.name "karakkaze-econ"
+          git config user.email "karakkaze-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "変更なし"; exit 0; fi
+          git commit -q -m "econ $(date -u +%Y-%m-%dT%H:%MZ)"
+          for i in 1 2 3 4; do
+            if git push -q origin econ-data; then exit 0; fi
+            sleep $((i * 5)); git pull -q --rebase origin econ-data || true
+          done
+          echo "保存できませんでした"; exit 1
