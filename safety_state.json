@@ -36,9 +36,9 @@
  "risk_cap": null,
  "data_blind": false,
  "last_seen": {
-  "eq": 1000.9241,
-  "tp": 1.9241,
-  "at": "2026-12-10T03:50:58+09:00"
+  "eq": 1001.8464,
+  "tp": 2.8464,
+  "at": "2026-12-10T03:55:58+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -57,7 +57,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796842257609,
+ "heartbeat": 1796842557030,
  "cool_until": 1796763943783,
  "start_tpnl_offset": 0.0
 }
