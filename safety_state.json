@@ -24,7 +24,11 @@
  "life_pnl_before": 0.0,
  "risk_cap": null,
  "data_blind": false,
- "last_seen": null,
+ "last_seen": {
+  "eq": 998.9839,
+  "tp": -0.0161,
+  "at": "2026-12-09T09:25:48+09:00"
+ },
  "settings": {
   "risk_pct": 1,
   "capital_cap_jpy": 20000,
@@ -42,7 +46,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796775669225,
+ "heartbeat": 1796775947526,
  "cool_until": 1796763943783,
  "start_tpnl_offset": 0.0
 }
