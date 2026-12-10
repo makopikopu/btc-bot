@@ -38,6 +38,8 @@ ok(!!await denied(req(await jwt(good, { kid: "nokey" }))), "知らない鍵は�
 ok(!!await denied(req(await jwt(good, { alg: "HS256" }))), "RS256 以外は通さない");
 ok(!!await denied(req(await jwt({ ...good, aud: ["other"] }))), "別アプリの証明は通さない");
 ok(!!await denied(req(await jwt({ ...good, iss: "https://evil.cloudflareaccess.com" }))), "発行元が違えば通さない");
+ok((await denied(req(await jwt({ ...good, iss: "https://old-team.cloudflareaccess.com" })))).includes("「old-team」"), "発行元が違うとき、証明のチーム名を示す");
+ok(!(await denied(req(await jwt({ ...good, iss: "<script>x" })))).includes("<"), "証明のチーム名に変な文字があっても出さない");
 ok(!!await denied(req(await jwt({ ...good, exp: Math.floor(now / 1000) - 10 }))), "期限切れは通さない");
 ok(!!await denied(req(await jwt({ ...good, email: "someone@example.com" }))), "社長以外のメールは通さない");
 ok(!!await denied(req(await jwt({ ...good, email: undefined }))), "メールの無い証明は通さない");

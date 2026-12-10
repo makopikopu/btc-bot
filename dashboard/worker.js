@@ -78,7 +78,10 @@ export async function verifyAccess(req, env, fetcher = fetch, nowMs = Date.now()
   if (!ok) throw "証明が正しくありません";
   const aud = Array.isArray(body.aud) ? body.aud : [body.aud];
   if (!aud.includes(String(env.ACCESS_AUD).trim())) throw "このアプリの証明ではありません（ACCESS_AUD を確かめてください）";
-  if (body.iss !== `https://${teamName(env.ACCESS_TEAM)}.cloudflareaccess.com`) throw "証明の発行元が違います（ACCESS_TEAM を確かめてください）";
+  if (body.iss !== `https://${teamName(env.ACCESS_TEAM)}.cloudflareaccess.com`) {
+    const got = teamName(String(body.iss || "")).replace(/[^a-z0-9-]/g, "").slice(0, 63);
+    throw `証明の発行元が違います（証明はチーム「${got}」、ACCESS_TEAM は「${teamName(env.ACCESS_TEAM)}」。ログアウトしてログインし直すか、ACCESS_TEAM をそろえてください）`;
+  }
   if (!body.exp || body.exp * 1000 < nowMs) throw "ログインの期限が切れました";
   if (String(body.email || "").toLowerCase() !== String(env.OWNER_EMAIL).trim().toLowerCase()) throw "見てよい人ではありません（OWNER_EMAIL とログインしたメールが同じか確かめてください）";
   return body.email;
