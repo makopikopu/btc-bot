@@ -49,6 +49,17 @@ for (const k of ["ACCESS_TEAM", "ACCESS_AUD", "OWNER_EMAIL"]) {
   ok((await denied(req(await jwt(good)), { ...env0, [k]: "" })).includes("設定"), `${k} が無ければ閉じたまま`);
 }
 
+// チーム名の書き方の揺れ・鍵が取れないとき
+ok(await verifyAccess(req(await jwt(good)), { ...env0, ACCESS_TEAM: " https://Karakkaze-Test.cloudflareaccess.com/ " }, certFetch, now) === OWNER, "チーム名に https:// などが付いていても通る");
+ok(await verifyAccess(req(await jwt(good)), { ...env0, ACCESS_AUD: AUD + " ", OWNER_EMAIL: " " + OWNER }, certFetch, now) === OWNER, "値の前後の空白は無視する");
+{
+  const bad = async () => new Response("nf", { status: 404 });
+  let msg = null; try { await verifyAccess(req(await jwt(good)), { ...env0, ACCESS_TEAM: "wrong-team" }, bad, now); } catch (e) { msg = String(e); }
+  ok(msg && msg.includes("wrong-team") && msg.includes("ACCESS_TEAM"), "チーム名が違えば、そうと分かる表示で閉じる");
+  msg = null; try { await verifyAccess(req(await jwt(good)), { ...env0, ACCESS_TEAM: "wrong-team2" }, async () => { throw new Error("net"); }, now); } catch (e) { msg = String(e); }
+  ok(msg && msg.includes("ACCESS_TEAM"), "鍵を取りに行けなくても閉じる");
+}
+
 // --- データ ---
 const FILLS = [
   { coin: "BTC", side: "B", startPosition: "0.0", time: 1000, dir: "Open Long" },

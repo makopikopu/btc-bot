@@ -34,13 +34,25 @@ function cookieToken(req) {
   return m ? m[1] : null;
 }
 
+// ACCESS_TEAM は「orange-sky-d243」の形。https:// や .cloudflareaccess.com が付いていても受け付ける
+export function teamName(v) {
+  return String(v || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/\.cloudflareaccess\.com$/, "");
+}
+
 async function accessKeys(env, fetcher) {
   const now = Date.now();
-  if (certCache.keys && certCache.team === env.ACCESS_TEAM && now - certCache.at < 3600_000) return certCache.keys;
-  const r = await fetcher(`https://${env.ACCESS_TEAM}.cloudflareaccess.com/cdn-cgi/access/certs`);
-  if (!r.ok) throw new Error("certs " + r.status);
-  const keys = (await r.json()).keys || [];
-  certCache = { at: now, keys, team: env.ACCESS_TEAM };
+  const team = teamName(env.ACCESS_TEAM);
+  if (certCache.keys && certCache.team === team && now - certCache.at < 3600_000) return certCache.keys;
+  let keys;
+  try {
+    const r = await fetcher(`https://${team}.cloudflareaccess.com/cdn-cgi/access/certs`);
+    if (!r.ok) throw 0;
+    keys = (await r.json()).keys;
+    if (!Array.isArray(keys) || !keys.length) throw 0;
+  } catch {
+    throw `チーム「${team}」の証明の鍵を取りに行けません（ACCESS_TEAM がログイン画面の ○○.cloudflareaccess.com の ○○ と同じか確かめてください）`;
+  }
+  certCache = { at: now, keys, team };
   return keys;
 }
 
@@ -56,15 +68,19 @@ export async function verifyAccess(req, env, fetcher = fetch, nowMs = Date.now()
   if (head.alg !== "RS256") throw "証明の方式が違います";
   const jwk = (await accessKeys(env, fetcher)).find(k => k.kid === head.kid);
   if (!jwk) throw "証明の鍵が見つかりません";
-  const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
-  const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64urlBytes(parts[2]),
-                                        new TextEncoder().encode(parts[0] + "." + parts[1]));
+  let ok = false;
+  try {
+    const { kty, n, e } = jwk;   // 鍵の計算に要る部分だけを使う
+    const key = await crypto.subtle.importKey("jwk", { kty, n, e, ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64urlBytes(parts[2]),
+                                    new TextEncoder().encode(parts[0] + "." + parts[1]));
+  } catch { throw "証明の署名を確かめられません"; }
   if (!ok) throw "証明が正しくありません";
   const aud = Array.isArray(body.aud) ? body.aud : [body.aud];
-  if (!aud.includes(env.ACCESS_AUD)) throw "このアプリの証明ではありません";
-  if (body.iss !== `https://${env.ACCESS_TEAM}.cloudflareaccess.com`) throw "証明の発行元が違います";
+  if (!aud.includes(String(env.ACCESS_AUD).trim())) throw "このアプリの証明ではありません（ACCESS_AUD を確かめてください）";
+  if (body.iss !== `https://${teamName(env.ACCESS_TEAM)}.cloudflareaccess.com`) throw "証明の発行元が違います（ACCESS_TEAM を確かめてください）";
   if (!body.exp || body.exp * 1000 < nowMs) throw "ログインの期限が切れました";
-  if (String(body.email || "").toLowerCase() !== String(env.OWNER_EMAIL).toLowerCase()) throw "見てよい人ではありません";
+  if (String(body.email || "").toLowerCase() !== String(env.OWNER_EMAIL).trim().toLowerCase()) throw "見てよい人ではありません（OWNER_EMAIL とログインしたメールが同じか確かめてください）";
   return body.email;
 }
 
