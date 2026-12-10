@@ -19,5 +19,6 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python test_safety.py
       - run: python econ/test_econ.py
+      - run: node dashboard/test_worker.mjs
       - run: python test_bot.py
       - run: python safety.py drill
