@@ -1,20 +1,11 @@
 {
- "day": "2026-12-10",
- "day_start_eq": 997.85086,
+ "day": "2026-12-11",
+ "day_start_eq": 988.922784,
  "day_halted": false,
  "intents": [
   "L-50860.0-2026-12-09 08:00:00+00:00"
  ],
- "plan": {
-  "side": 1,
-  "entry": 50953.0,
-  "sz": 0.00378,
-  "sl": 48405.35,
-  "tp": null,
-  "lev": 5,
-  "eq_before": 998.96302,
-  "tpnl_before": -0.036965
- },
+ "plan": null,
  "level_changes": [],
  "unknown_fill": false,
  "halts": [],
@@ -23,8 +14,8 @@
  "api_fails": 0,
  "start_equity": 999.0,
  "start_ms": 1796770256295,
- "day_start_tpnl": -1.115105,
- "loss_run": 0,
+ "day_start_tpnl": -10.077201,
+ "loss_run": 1,
  "rest_until": 0,
  "period_no": 1,
  "periods": [],
@@ -36,9 +27,9 @@
  "risk_cap": null,
  "data_blind": false,
  "last_seen": {
-  "eq": 997.8509,
-  "tp": -1.1151,
-  "at": "2026-12-10T07:01:24+09:00"
+  "eq": 988.9228,
+  "tp": -10.0772,
+  "at": "2026-12-11T07:01:26+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -57,7 +48,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1796853683138,
+ "heartbeat": 1796940085093,
  "cool_until": 1796763943783,
  "start_tpnl_offset": 0.0
 }
