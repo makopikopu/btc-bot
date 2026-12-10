@@ -122,6 +122,7 @@ d = await collect(env0, hlFetch({ state: { marginSummary: {}, assetPositions: []
 ok(d.ok === false && !("position" in d), "資金の値が無い口座もノーポジションと言わない");
 d = await collect(env0, hlFetch({ state: { marginSummary: { accountValue: "1000" }, assetPositions: [] } }), now);
 ok(d.ok === true && d.position === null, "正しく読めて建てていなければノーポジション");
+ok(d.bot && d.bot.heartbeat === BOT.heartbeat && /^\d{4}-\d{2}-\d{2}/.test(d.version), "ノーポジションでもボットの見回りと版を返す");
 d = await collect(env0, hlFetch({ state: { marginSummary: { accountValue: "900" }, assetPositions: [{ position: { ...POS, szi: "0.0" } }] } }), now);
 ok(d.ok === true && d.position === null, "数量0はノーポジション");
 d = await collect(env0, hlFetch({ state: { marginSummary: {}, assetPositions: [{ position: { ...POS, szi: "-0.01" } }] } }), now);

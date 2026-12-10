@@ -16,6 +16,7 @@
 
 const HL_URL = { testnet: "https://api.hyperliquid-testnet.xyz/info", mainnet: "https://api.hyperliquid.xyz/info" };
 const COIN = "BTC";
+const VERSION = "2026-12-11b";  // 画面の下に出す版。Deploy されたかを社長が確かめるため
 const BOT_STALE_MIN = 15;   // ボットの最終見回りがこれより前なら「止まっている可能性」
 
 // ---------------- 本人確認（Cloudflare Access の JWT を確かめる） ----------------
@@ -118,7 +119,7 @@ export function classifyOrders(orders, side) {
 }
 
 export async function collect(env, fetcher = fetch, nowMs = Date.now()) {
-  const res = { fetched_at: nowMs, network: env.HL_NETWORK === "mainnet" ? "本番" : "テストネット", errors: [] };
+  const res = { version: VERSION, fetched_at: nowMs, network: env.HL_NETWORK === "mainnet" ? "本番" : "テストネット", errors: [] };
   if (!env.HL_ADDRESS) {
     res.ok = false;
     res.errors.push("見るウォレットの設定（HL_ADDRESS）がありません");
@@ -226,7 +227,7 @@ const HTML = `<!DOCTYPE html>
     <div id="pos" class="card"><p class="muted">読み込み中…</p></div>
   </section>
   <p class="foot">開いている間は5分おきに自動で更新します（次の更新まで <span id="next">―</span>）。
-  値は HyperLiquid から直接読んだもので、AI は数字を書いていません。現在価格はマーク価格です。</p>
+  値は HyperLiquid から直接読んだもので、AI は数字を書いていません。現在価格はマーク価格です。<br><span id="ver"></span></p>
 </main>
 <script src="/app.js"></script>
 </body></html>`;
@@ -270,6 +271,11 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const EVERY = 5 * 60 * 1000;
 let last = null, lastOkAt = null, nextAt = 0, busy = false;
 
+function botSeen(d) {
+  if (!d.bot || !d.bot.heartbeat) return "読めません";
+  const ago = Math.max(0, Math.round((d.fetched_at - d.bot.heartbeat) / 60000));
+  return '<span class="' + (d.bot.stale ? "d" : "") + '">' + esc(hm(d.bot.heartbeat)) + '（' + ago + '分前）</span>';
+}
 function row(label, value) { return '<div><dt>' + esc(label) + '</dt><dd>' + value + '</dd></div>'; }
 
 function render(d, failed) {
@@ -288,7 +294,8 @@ function render(d, failed) {
   const price = d.price ? d.price.mark : null;
   if (!d.position) {
     box.innerHTML = '<p class="flat">ノーポジション</p><p class="muted">取引所から正しく読めたうえで、BTC のポジションはありません。</p><dl>'
-      + row("現在価格（マーク）", usd(price, 1)) + row("口座の資金", usd(d.account && d.account.value)) + '</dl>';
+      + row("現在価格（マーク）", usd(price, 1)) + row("口座の資金", usd(d.account && d.account.value))
+      + row("最終更新", esc(hm(d.fetched_at))) + row("ボットの最終見回り", botSeen(d)) + '</dl>';
     return;
   }
   const p = d.position, o = p.orders || { stop: [], take: [] };
@@ -305,7 +312,7 @@ function render(d, failed) {
     + row("清算価格", usd(p.liq, 1)) + row("使用証拠金", usd(p.margin_used))
     + row("保有時間", p.opened_at ? dur(d.fetched_at - p.opened_at) + '<br><span class="muted">' + esc(hm(p.opened_at)) + ' から</span>' : "―")
     + row("口座の資金", usd(d.account && d.account.value)) + row("最終更新", esc(hm(d.fetched_at)))
-    + row("ボットの最終見回り", d.bot && d.bot.heartbeat ? esc(hm(d.bot.heartbeat)) : "―") + '</dl>';
+    + row("ボットの最終見回り", botSeen(d)) + '</dl>';
 }
 
 async function load() {
@@ -319,6 +326,7 @@ async function load() {
     last = d; if (d.ok) lastOkAt = d.fetched_at;
     render(d, d.ok ? null : "取引所からポジションを読めませんでした");
     $("fetched").textContent = "最終更新 " + hm(d.fetched_at);
+    if (d.version) $("ver").textContent = "計器盤の版 " + d.version;
   } catch (e) {
     // ログインの期限が切れると、Cloudflare がログイン画面へ回すため、ここでは「読めない」になる
     const msg = e instanceof TypeError ? "読めませんでした。ログインの期限が切れたかもしれません。ページを開き直してください" : (e.message || "読めませんでした");
