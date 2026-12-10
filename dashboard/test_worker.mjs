@@ -116,9 +116,13 @@ const txt = JSON.stringify(d);
 ok(!txt.includes("0xabc"), "ウォレットのアドレスは返さない");
 ok(!txt.includes("secret"), "ボットの状態ファイルの中身は、見回りと停止の有無しか返さない");
 
+d = await collect(env0, hlFetch({ state: { marginSummary: { accountValue: "0.0" }, assetPositions: [] } }), now);
+ok(d.ok === false && !("position" in d) && d.errors.some(e => e.includes("HL_ADDRESS")), "資金0・建玉なしの口座はノーポジションと言わず、アドレス違いを疑う");
+d = await collect(env0, hlFetch({ state: { marginSummary: {}, assetPositions: [] } }), now);
+ok(d.ok === false && !("position" in d), "資金の値が無い口座もノーポジションと言わない");
 d = await collect(env0, hlFetch({ state: { marginSummary: { accountValue: "1000" }, assetPositions: [] } }), now);
 ok(d.ok === true && d.position === null, "正しく読めて建てていなければノーポジション");
-d = await collect(env0, hlFetch({ state: { marginSummary: {}, assetPositions: [{ position: { ...POS, szi: "0.0" } }] } }), now);
+d = await collect(env0, hlFetch({ state: { marginSummary: { accountValue: "900" }, assetPositions: [{ position: { ...POS, szi: "0.0" } }] } }), now);
 ok(d.ok === true && d.position === null, "数量0はノーポジション");
 d = await collect(env0, hlFetch({ state: { marginSummary: {}, assetPositions: [{ position: { ...POS, szi: "-0.01" } }] } }), now);
 ok(d.position.side === "ショート" && d.position.size === 0.01, "ショートを読む");

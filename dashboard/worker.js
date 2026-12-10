@@ -143,7 +143,12 @@ export async function collect(env, fetcher = fetch, nowMs = Date.now()) {
     res.account = { value: num(s.marginSummary?.accountValue), margin_used_total: num(s.marginSummary?.totalMarginUsed),
                     withdrawable: num(s.withdrawable) };
     const p = s.assetPositions.map(a => a.position).find(p => p && p.coin === COIN && Number(p.szi) !== 0);
-    if (!p) {
+    if (!p && !(res.account.value > 0)) {
+      // 資金も建玉も無い口座は、見ているアドレスが違う（注文用の鍵のアドレスなど）ことが多い。ノーポジションとは言わない
+      res.ok = false;
+      delete res.account;
+      res.errors.push("見ている口座の資金が0です。HL_ADDRESS がボットの口座（GitHub の HL_ACCOUNT_ADDRESS と同じもの）か確かめてください");
+    } else if (!p) {
       res.position = null;   // 正しく読めて、ポジションが無い
     } else {
       const szi = Number(p.szi), side = szi > 0 ? 1 : -1;
