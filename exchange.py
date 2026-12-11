@@ -55,13 +55,42 @@ class Gated:
             self._gate -= 1
 
 
+# ---------------- 起動のときの一時的な不調 ----------------
+STARTUP_WAITS = (3, 6)   # やり直す前に待つ秒数（最大2回やり直す）
+
+
+def _transient(e):
+    """取引所の一時的な不調か（5xx の応答・つながらない・時間切れ）。4xx（こちらの間違い）は含めない"""
+    code = getattr(e, "status_code", None)
+    if isinstance(code, int):
+        return code >= 500
+    try:
+        import requests
+        return isinstance(e, (requests.ConnectionError, requests.Timeout))
+    except ImportError:
+        return False
+
+
+def startup_call(fn, waits=None, sleep=time.sleep):
+    """起動のときの読み込みだけに使う。一時的な不調なら少し待ってやり直す。注文には使わない"""
+    waits = STARTUP_WAITS if waits is None else waits
+    for i in range(len(waits) + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if i == len(waits) or not _transient(e):
+                raise
+            print(f"取引所が一時的に応答しません（{e.__class__.__name__}）。{waits[i]}秒待ってやり直します（{i + 1}/{len(waits)}）")
+            sleep(waits[i])
+
+
 # ---------------- HyperLiquid ----------------
 class HLMarket:
     def __init__(self, testnet=False, coin="BTC"):
         from hyperliquid.info import Info
         from hyperliquid.utils import constants
         self.base_url = constants.TESTNET_API_URL if testnet else constants.MAINNET_API_URL
-        self.info = Info(self.base_url, skip_ws=True)
+        self.info = startup_call(lambda: Info(self.base_url, skip_ws=True))
         self.coin = coin
 
     def now_ms(self):
@@ -103,11 +132,11 @@ class HLBroker(Gated):
         from hyperliquid.utils import constants
         base = constants.TESTNET_API_URL if testnet else constants.MAINNET_API_URL
         wallet = eth_account.Account.from_key(secret_key)
-        self.ex = Exchange(wallet, base, account_address=account_address)
+        self.ex = startup_call(lambda: Exchange(wallet, base, account_address=account_address))
         self.info = self.ex.info
         self.addr = account_address
         self.coin = coin
-        meta = self.info.meta()
+        meta = startup_call(self.info.meta)
         self.szd = next(a["szDecimals"] for a in meta["universe"] if a["name"] == coin)
 
     def equity(self):

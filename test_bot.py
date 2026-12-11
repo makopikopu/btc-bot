@@ -257,8 +257,40 @@ def test_move_stop_rules():
     print("  損切りは守る方にだけ動く: OK")
 
 
+def test_startup_retry():
+    """起動のとき、取引所の一時的な不調（5xx・つながらない）だけ待ってやり直す。4xx やほかの間違いはすぐ止まる"""
+    import requests
+    from exchange import startup_call
+    from hyperliquid.utils.error import ClientError, ServerError
+    slept = []
+
+    def flaky(errs):
+        it = iter(errs)
+        def f():
+            e = next(it, None)
+            if e:
+                raise e
+            return "ok"
+        return f
+    assert startup_call(flaky([ServerError(502, "Bad Gateway")]), sleep=slept.append) == "ok" and slept == [3]
+    slept.clear()
+    assert startup_call(flaky([requests.ConnectionError(), ServerError(503, "")]), sleep=slept.append) == "ok" and slept == [3, 6]
+    slept.clear()
+    try:
+        startup_call(flaky([ServerError(502, "")] * 3), sleep=slept.append); assert False, "3回目の失敗で止まらない"
+    except ServerError:
+        assert slept == [3, 6], slept
+    for bad in (ClientError(429, None, "rate", None), ValueError("x")):
+        slept.clear()
+        try:
+            startup_call(flaky([bad]), sleep=slept.append); assert False
+        except type(bad):
+            assert slept == [], "一時的でない間違いをやり直した"
+    print("  起動のときの一時的な不調は2回までやり直す: OK")
+
+
 if __name__ == "__main__":
-    for t in [test_hl_order_payload, test_stop_file, test_tpsl_failure_closes, test_move_stop_rules,
+    for t in [test_startup_retry, test_hl_order_payload, test_stop_file, test_tpsl_failure_closes, test_move_stop_rules,
               test_trail_matches_research, test_run_once_matches_continuous, test_matches_backtest]:
         print(t.__name__)
         t()
