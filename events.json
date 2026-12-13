@@ -1,26 +1,6 @@
 {
- "updated": "2026-12-12T19:32+09:00",
+ "updated": "2026-12-13T11:53+09:00",
  "events": [
-  {
-   "id": "fomc:FOMC 政策金利・声明:20261028T1800",
-   "at": "2026-10-29T03:00+09:00",
-   "at_ms": 1793210400000,
-   "name": "FOMC 政策金利・声明",
-   "country": "米国",
-   "importance": "高",
-   "source": "fomc",
-   "time_approx": false
-  },
-  {
-   "id": "fomc:FOMC 議長の会見:20261028T1830",
-   "at": "2026-10-29T03:30+09:00",
-   "at_ms": 1793212200000,
-   "name": "FOMC 議長の会見",
-   "country": "米国",
-   "importance": "高",
-   "source": "fomc",
-   "time_approx": false
-  },
   {
    "id": "bea:GDP:20261029T1230",
    "at": "2026-10-29T21:30+09:00",
