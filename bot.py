@@ -206,8 +206,11 @@ class Bot:
         if r is None:
             return
         self.pos_side = side
-        self.pos_info = dict(entry=r["entry"], sz=r["sz"], level=lvl, t=self.m.now_ms(), eq_before=eq,
-                             tpnl_before=self.guard.trade_pnl())
+        # 損益の出発点は、安全管理部が注文を出す前に記録した値にそろえる（建てる手数料なども損益に入る）
+        g = self.guard.st.get("plan") or {}
+        before = g.get("tpnl_before") if g.get("tpnl_before") is not None else self.guard.trade_pnl()
+        self.pos_info = dict(entry=r["entry"], sz=r["sz"], level=lvl, t=self.m.now_ms(),
+                             eq_before=g.get("eq_before") or eq, tpnl_before=before)
         name = "ロング" if side == 1 else "ショート"
         tp = f"利確 ${r['tp']:,.0f}" if r.get("tp") else "利確なし（損切りを追いかけます）"
         self.notify(f"📈 {name} {r['sz']:.5f} BTC @ ${r['entry']:,.0f}（{why}）"

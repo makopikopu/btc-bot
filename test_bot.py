@@ -289,8 +289,24 @@ def test_startup_retry():
     print("  起動のときの一時的な不調は2回までやり直す: OK")
 
 
+def test_record_matches_safety():
+    """取引の記録表（trades.csv）の損益が、安全管理部の損益（注文前の出発点。建てる手数料も入る）と同じか"""
+    import csv, json
+    minutes = make_minutes(seed=11, days=40)
+    cfg = dict(DEFAULT_CONFIG, tf="1h", exit="fixed", history_bars=200, trigger="close", loss_run_rest=10**9, max_drawdown=0.5,
+               daily_loss_limit=0.10, paper_equity=1000, settings_path=None)
+    bot, b, msgs, d = run_bot(minutes, cfg, warm_bars=200)
+    rows = list(csv.DictReader(open(os.path.join(d, "trades.csv"))))
+    logs = [json.loads(l) for l in open(os.path.join(d, "safety_log.jsonl")) if l.strip()]
+    guard = [x["pnl"] for x in logs if "pnl" in x and x.get("msg", "").startswith("決済:")]
+    assert len(rows) >= 5 and len(rows) == len(guard), (len(rows), len(guard))
+    for r, g in zip(rows, guard):
+        assert abs(float(r["pnl_usd"]) - round(g, 2)) < 0.006, (r["pnl_usd"], g)
+    print(f"  記録表と安全管理部の損益が {len(rows)} 回とも一致: OK")
+
+
 if __name__ == "__main__":
-    for t in [test_startup_retry, test_hl_order_payload, test_stop_file, test_tpsl_failure_closes, test_move_stop_rules,
+    for t in [test_record_matches_safety, test_startup_retry, test_hl_order_payload, test_stop_file, test_tpsl_failure_closes, test_move_stop_rules,
               test_trail_matches_research, test_run_once_matches_continuous, test_matches_backtest]:
         print(t.__name__)
         t()
