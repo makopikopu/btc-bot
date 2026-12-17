@@ -6,17 +6,7 @@
   "L-50860.0-2026-12-09 08:00:00+00:00",
   "S-44952.0-2026-12-15 00:00:00+00:00"
  ],
- "plan": {
-  "side": -1,
-  "entry": 44225.3,
-  "sz": 0.00387,
-  "sl": 46436.565,
-  "tp": null,
-  "lev": 5,
-  "eq_before": 887.922784,
-  "tpnl_before": -10.077201,
-  "opened_ms": 1797321684000
- },
+ "plan": null,
  "level_changes": [],
  "unknown_fill": false,
  "halts": [],
@@ -26,8 +16,8 @@
  "start_equity": 999.0,
  "start_ms": 1796770256295,
  "day_start_tpnl": -10.353714,
- "loss_run": 1,
- "rest_until": 0,
+ "loss_run": 0,
+ "rest_until": 1797544800000,
  "period_no": 1,
  "periods": [],
  "period_dd_hit": false,
@@ -38,9 +28,9 @@
  "risk_cap": null,
  "data_blind": false,
  "last_seen": {
-  "eq": 879.71,
-  "tp": -18.1429,
-  "at": "2026-12-17T20:06:08+09:00"
+  "eq": 879.0518,
+  "tp": -18.9482,
+  "at": "2026-12-17T20:11:18+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -59,7 +49,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1797505567855,
+ "heartbeat": 1797505877734,
  "cool_until": 1796763943783,
  "start_tpnl_offset": 0.0
 }
