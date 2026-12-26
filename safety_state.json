@@ -13,7 +13,7 @@
   "side": 1,
   "entry": 49875.5,
   "sz": 0.00334,
-  "sl": 47381.725,
+  "sl": 48174.0,
   "tp": null,
   "lev": 5,
   "eq_before": 863.010605,
@@ -41,9 +41,9 @@
  "risk_cap": null,
  "data_blind": false,
  "last_seen": {
-  "eq": 860.3931,
-  "tp": -37.5604,
-  "at": "2026-12-26T16:56:14+09:00"
+  "eq": 860.68,
+  "tp": -37.3203,
+  "at": "2026-12-26T17:01:42+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -62,7 +62,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1798271772471,
+ "heartbeat": 1798272100781,
  "cool_until": 1798078877086,
  "start_tpnl_offset": 0.0
 }
