@@ -33,7 +33,7 @@
  "last_seen": {
   "eq": 858.6519,
   "tp": -39.3484,
-  "at": "2026-12-29T01:06:24+09:00"
+  "at": "2026-12-29T01:11:29+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -52,7 +52,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1798473982957,
+ "heartbeat": 1798474287999,
  "cool_until": 1798078877086,
  "start_tpnl_offset": 0.0
 }
