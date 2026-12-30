@@ -1,5 +1,5 @@
 {
- "day": "2026-12-30",
+ "day": "2026-12-31",
  "day_start_eq": 858.651899,
  "day_halted": false,
  "intents": [
@@ -33,7 +33,7 @@
  "last_seen": {
   "eq": 858.6519,
   "tp": -39.3484,
-  "at": "2026-12-31T06:56:25+09:00"
+  "at": "2026-12-31T07:01:17+09:00"
  },
  "settings": {
   "risk_pct": 1,
@@ -52,7 +52,7 @@
  "settings_done": [
   "2026-12-07-risk-1pct"
  ],
- "heartbeat": 1798667784238,
+ "heartbeat": 1798668076445,
  "cool_until": 1798078877086,
  "start_tpnl_offset": 0.0
 }
